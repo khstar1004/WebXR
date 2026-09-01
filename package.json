@@ -1,0 +1,35 @@
+{
+  "name": "military-action-annotation-factory",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "WebXR Military Action Annotation Factory - Physical AI data collection playground",
+  "scripts": {
+    "dev": "vite --host",
+    "dev:quest": "vite --host --mode quest",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "bake:site": "node tools/compress-textures.mjs assets-src/Pangyo_cinematic.glb assets-src/.pangyo.tex.glb && node tools/bake-site.mjs assets-src/.pangyo.tex.glb \"public/site/pangyo.opt.glb\"",
+    "test:paint": "node dev/paint-smoke.mjs",
+    "test:hud": "node dev/hud-smoke.mjs",
+    "test:realism": "node dev/realism-smoke.mjs",
+    "assets": "node tools/fetch-assets.mjs",
+    "assets:hdri": "node tools/fetch-hdri.mjs",
+    "models:audit": "node tools/check-model.mjs --audit",
+    "bake:props": "node tools/bake-props.mjs",
+    "fetch:humanoid": "node tools/fetch-humanoid.mjs",
+    "bake:humanoid": "node tools/bake-humanoid.mjs",
+    "to-lerobot": "node tools/to-lerobot.mjs"
+  },
+  "dependencies": {
+    "three": "^0.185.1"
+  },
+  "devDependencies": {
+    "@gltf-transform/cli": "^4.4.2",
+    "@gltf-transform/core": "^4.4.2",
+    "@gltf-transform/extensions": "^4.4.2",
+    "@gltf-transform/functions": "^4.4.2",
+    "@vitejs/plugin-basic-ssl": "^2.1.0",
+    "vite": "^7.1.5"
+  }
+}

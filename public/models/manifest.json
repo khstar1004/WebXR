@@ -1,0 +1,15 @@
+{
+  "wrench": "adjustable_wrench.glb",
+  "crate": "old_military_crate.glb",
+  "medCase": "medical_box.glb",
+  "toolCart": "tool_cart.glb",
+  "ammoBox": "ammo_box.glb",
+  "toolbox": "metal_toolbox.glb",
+  "fireExtinguisher": "korean_fire_extinguisher_01.glb",
+  "plasticCrate": "plastic_crate_01.glb",
+  "workbench": "metal_office_desk.glb",
+  "shelfUnit": "steel_frame_shelves_01.glb",
+  "stool": "metal_stool_01.glb",
+  "deskLamp": "desk_lamp_arm_01.glb",
+  "plant": "potted_plant_01.glb"
+}

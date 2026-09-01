@@ -1,0 +1,14 @@
+node_modules
+dist
+*.local
+.DS_Store
+recordings/
+.pangyo.tex.glb
+public/3d assets/.*.glb
+assets-src/.pangyo.tex.glb
+
+# Asset sources, not asset outputs. Everything under assets-src/ is either
+# downloadable again (`npm run assets`) or a 177 MB cinematic export, and the
+# app only ever loads the baked results in public/. Keep them out of history.
+assets-src/models/
+assets-src/*.glb
