@@ -156,9 +156,11 @@ export class ActionLogger {
   /**
    * @param {string} taskId
    * @param {string} taskTitle
-   * @param {{seed?: number, tier?: number}} [variant] the run's seed and
-   *   difficulty tier. Recorded in the header because the bay's layout is
-   *   generated from the seed -- without it an episode cannot be reproduced.
+   * @param {{seed?: number, tier?: number, augment?: string, augmentEn?: string}} [variant]
+   *   the run's seed, difficulty tier and scene augmentation. All recorded in
+   *   the header: the bay's layout is generated from the seed, so without it an
+   *   episode cannot be reproduced, and the augmentation is the condition the
+   *   episode was collected under.
    */
   start(taskId, taskTitle, variant = {}) {
     this.frames = [];
@@ -175,13 +177,22 @@ export class ActionLogger {
       mode: this.engine.mode,
       seed: variant.seed ?? null,
       tier: variant.tier ?? 0,
-      robot: this._armSpec,
+      // The scene augmentation this run was asked to perform. Recorded because
+      // a condition nobody wrote down is not diversity -- see tasks/Augment.js.
+      augment: variant.augment ?? null,
+      augmentEn: variant.augmentEn ?? null,
+      // `action_space`, not `robot`: the annotation layer writes a decorative
+      // `robot: 'AR-07'` into the same object on export and was silently
+      // clobbering this, which produced a dataset with zero usable frames.
+      // The name is also the more accurate one -- this is the definition of the
+      // action vector, not a description of the machine.
+      action_space: this._armSpec,
       schema: 3,
     };
     // The robot may have finished loading after this logger was constructed.
     if (!this._armSpec && this.hands?.operator?.armL) {
       this.setOperator(this.hands.operator);
-      this.episode.robot = this._armSpec;
+      this.episode.action_space = this._armSpec;
     }
     this._send({ t: 'meta', ...this.episode });
     this.event('episode_start', { task: taskId });

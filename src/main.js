@@ -10,6 +10,8 @@ import { Factory } from './world/Factory.js';
 import { preloadModels } from './world/assets.js';
 import { Atmosphere } from './world/Atmosphere.js';
 import { Site, PANGYO } from './world/Site.js';
+import { Comfort } from './core/Comfort.js';
+import { QuestProfile } from './core/QuestProfile.js';
 import { Clearance } from './world/Clearance.js';
 import { Wayfinding } from './world/Wayfinding.js';
 import { collectProtected, collectExposed, mergeStatics } from './world/mergeStatics.js';
@@ -41,6 +43,15 @@ const engine = new Engine(document.getElementById('app'));
 const desktop = new DesktopControls(engine);
 const hands = new HandSystem(engine, desktop);
 const thirdPerson = new ThirdPerson(engine);
+// Stick locomotion narrows the view; see core/Comfort.js for why.
+const comfort = new Comfort(engine);
+// The headset gets a cut-down profile: two eyes inside 13.9 ms is a different
+// budget from one eye on a monitor. `detailRange` is read by the frame loop.
+let detailRange = 5.6;
+const questProfile = new QuestProfile(engine, (p) => {
+  detailRange = p.detail;
+  engine.renderer.shadowMap.needsUpdate = true;
+});
 
 // The figure you watch in third person: a real Unitree G1, driven by joint
 // angle inside the manufacturer's own limits.
@@ -94,6 +105,17 @@ if (useSite) {
 const factory = new Factory(engine.scene, TASKS, { site });
 factory.colliders.forEach((c) => world.addCollider(c));
 
+/**
+ * Where the operator may stand, in both views.
+ *
+ * Set once from the site and read by the desktop controls and the VR stick
+ * alike -- they disagreed for a long time, and only the desktop one was right.
+ */
+let walkTest = null;
+const _walkHead = new THREE.Vector3();
+let walkBounds = { x0: -LAYOUT.hallW / 2 + 0.9, x1: LAYOUT.hallW / 2 - 0.9,
+                   z0: -LAYOUT.hallD / 2 + 0.9, z1: LAYOUT.hallD / 2 - 0.9 };
+
 if (site) {
   const b = site.spec.bounds;
   desktop.setBounds(b);
@@ -128,6 +150,8 @@ if (site) {
     }
   })();
 
+  walkBounds = { x0: b.x0 + 0.6, x1: b.x1 - 0.6, z0: b.z0 + 0.6, z1: b.z1 - 0.6 };
+  walkTest = (x, z) => site.walkable(x, z);
   desktop.setWalkable((x, z) =>
     site.walkable(x, z) || (!!clearance && desktop.crouch > 0.55 && clearance.walkable(x, z, true)),
   );
@@ -696,11 +720,45 @@ function xrLocomotion(dt) {
       .addScaledVector(fwd, -move[1])
       .addScaledVector(right, move[0]);
     if (v.lengthSq() > 0) {
-      engine.rig.position.addScaledVector(v.normalize(), TUNING.walkSpeed * 0.8 * dt);
-      const hx = LAYOUT.hallW / 2 - 0.9;
-      const hz = LAYOUT.hallD / 2 - 0.9;
-      engine.rig.position.x = THREE.MathUtils.clamp(engine.rig.position.x, -hx, hx);
-      engine.rig.position.z = THREE.MathUtils.clamp(engine.rig.position.z, -hz, hz);
+      v.normalize();
+      const step = TUNING.walkSpeed * 0.8 * dt;
+      const p = engine.rig.position;
+      const px = p.x;
+      const pz = p.z;
+
+      // Same rule the desktop walk uses: try each axis on its own so a diagonal
+      // into a wall slides along it instead of stopping dead.
+      //
+      // This used to clamp to `LAYOUT.hallW/hallD` -- the *procedural hangar's*
+      // 34 x 26 m box, centred on the origin -- and consult no walk mask at
+      // all. In the office that is wrong twice over: you walked through every
+      // partition, and the box does not even cover the building (40.4 x 20.8 m,
+      // nowhere near origin-centred), so the western bays sat outside it.
+      // Test where the *head* would end up, not the rig origin.
+      //
+      // In a headset those are different points: the operator can physically
+      // walk a metre across their guardian without the rig moving at all, so a
+      // mask sampled at the rig would clear a doorway the person is nowhere
+      // near -- or stop them dead in open floor. Offset by the roomscale
+      // displacement and test the body.
+      const ok = walkTest;
+      const head = engine.headPosition(_walkHead);
+      const offX = head.x - p.x;
+      const offZ = head.z - p.z;
+      const nx = px + v.x * step;
+      const nz = pz + v.z * step;
+      p.x = !ok || ok(nx + offX, pz + offZ) ? nx : px;
+      p.z = !ok || ok(p.x + offX, nz + offZ) ? nz : pz;
+
+      // The rectangle is the last resort, and it too is about the body.
+      const b = walkBounds;
+      p.x = THREE.MathUtils.clamp(p.x, b.x0 - offX, b.x1 - offX);
+      p.z = THREE.MathUtils.clamp(p.z, b.z0 - offZ, b.z1 - offZ);
+
+      // Comfort vignette: stick locomotion is the single biggest source of
+      // sickness for a first-time visitor, and an exhibition queue is nothing
+      // but first-time visitors. It opens back up the moment they stop.
+      comfort.setMoving(true);
     }
   }
 }
@@ -709,7 +767,8 @@ function xrLocomotion(dt) {
 /* frame loop                                                          */
 /* ================================================================== */
 
-const DETAIL_RANGE = 5.6; // metres: past this a bay shows only its furniture
+// Past this a bay shows only its furniture. The headset profile shortens it:
+// see core/QuestProfile.js.
 
 // `?stats=1` -- a corner readout of what the frame actually cost. Kept out of
 // the HUD on purpose: this is for tuning the exhibition machine, not for the
@@ -800,6 +859,7 @@ engine.add((dt, t) => {
   contactShadows?.update(site ? site.spec.floorY ?? 0 : 0);
   capture.update(dt);
   scope.update(dt);
+  comfort.update(dt);
   multicam.update(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
@@ -830,7 +890,7 @@ engine.add((dt, t) => {
     wayfinding.update(dt);
   }
   for (const st of factory.stations) {
-    const near = st.position.distanceTo(_head) < DETAIL_RANGE;
+    const near = st.position.distanceTo(_head) < detailRange;
     const want = near || tasks.active?.station === st;
     if (st.detailed !== want) {
       st.detailed = want;
@@ -1007,5 +1067,14 @@ window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall,
   atmosphere, site, operator, thirdPerson, setThirdPerson,
   spatial, annotations, multicam, openPanel,
+  // Headset tuning and locomotion, reachable from the console: the exhibition
+  // machine is a browser with no dev tools open until something is wrong, and
+  // forcing a profile or checking where the walk mask says you may stand is
+  // exactly what you want to do then.
+  questProfile, comfort,
+  walk: {
+    test: (x, z) => (walkTest ? walkTest(x, z) : true),
+    get bounds() { return walkBounds; },
+  },
   panels: { capturePanel, annotatePanel, datasetPanel, cameraPanel, keyboard, wristMenu },
 };

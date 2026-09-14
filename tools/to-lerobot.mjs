@@ -14,11 +14,14 @@
  *
  *   node tools/to-lerobot.mjs session.jsonl [outdir]
  *
- * Output follows the LeRobot v2 layout:
+ * Output follows the LeRobot v3 layout:
  *
- *   meta/info.json        feature spec, fps, counts
+ *   meta/info.json        feature spec, fps, counts, path templates
+ *   meta/stats.json       per-feature mean/std/min/max -- v3 expects these and
+ *                         the standard training recipes normalise with them,
+ *                         so a dataset without them is not loadable as-is
  *   meta/tasks.jsonl      task index -> language instruction
- *   meta/episodes.jsonl   episode index -> length, task, our own id
+ *   meta/episodes.jsonl   episode index -> length, task, outcome, provenance
  *   data/chunk-000/episode_000000.csv
  *
  * The frame tables are CSV rather than parquet because writing parquet needs a
@@ -89,7 +92,23 @@ if (!withRobot.length) {
 }
 if (skipped) console.log(`skipping ${skipped} episode(s) with no robot block`);
 
-const spec = withRobot.find((e) => e.meta.robot)?.meta.robot;
+const specProbe = withRobot.find((e) => e.meta.action_space)?.meta.action_space;
+if (!specProbe?.left?.length) {
+  // Refuse rather than write an empty dataset.
+  //
+  // Without the action-space header the column widths are unknown, every frame
+  // fails the width check, and the run finishes "successfully" having written
+  // 24 episodes of zero rows. A converter that exits 0 on a dataset nobody can
+  // train on is worse than one that stops.
+  console.error(
+    'episodes carry robot frames but no `action_space` header. ' +
+    'Older recordings named it `robot`, which the annotation layer ' +
+    'overwrote with a display name -- re-export from a current build.',
+  );
+  process.exit(3);
+}
+
+const spec = withRobot.find((e) => e.meta.action_space)?.meta.action_space;
 const armL = spec?.left?.map((j) => j.name) || [];
 const armR = spec?.right?.map((j) => j.name) || [];
 const ACTION_NAMES = [...armL, 'left_grip', ...armR, 'right_grip'];
@@ -102,6 +121,31 @@ const MAX_HANDS = Math.max(
   ...withRobot.map((e) => Math.max(...e.frames.map((f) => f.hands?.length || 0))),
 );
 const JOINTS = 25;
+
+// Indices into the WebXR 25-joint order.
+const WRIST = 0;
+const TIPS = { thumb: 4, index: 9, middle: 14, ring: 19, pinky: 24 };
+
+/**
+ * Palm-to-fingertip vectors, five per hand.
+ *
+ * The robot joint angles are specific to this G1. Anyone retargeting to a
+ * different hand needs a representation that is not -- and the one the current
+ * literature has settled on is the set of vectors from the palm to the five
+ * fingertips. It is derived from joints we already have, so it costs a
+ * subtraction per finger and nothing at collection time, and it is the
+ * difference between a dataset that is useful only to us and one that is not.
+ */
+function fingerVectors(j) {
+  const w = j?.[WRIST];
+  if (!w) return null;
+  const out = [];
+  for (const k of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+    const t = j[TIPS[k]];
+    out.push(t ? t[0] - w[0] : '', t ? t[1] - w[1] : '', t ? t[2] - w[2] : '');
+  }
+  return out;
+}
 
 /* ---- 3. tasks --------------------------------------------------------- */
 
@@ -133,6 +177,11 @@ const header = [
   'observation.head.qx', 'observation.head.qy', 'observation.head.qz', 'observation.head.qw',
 ];
 for (let hi = 0; hi < MAX_HANDS; hi++) {
+  for (const f of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+    header.push(`observation.fingers${hi}.${f}.x`, `observation.fingers${hi}.${f}.y`, `observation.fingers${hi}.${f}.z`);
+  }
+}
+for (let hi = 0; hi < MAX_HANDS; hi++) {
   for (let j = 0; j < JOINTS; j++) {
     header.push(`observation.hand${hi}.j${j}.x`, `observation.hand${hi}.j${j}.y`, `observation.hand${hi}.j${j}.z`);
   }
@@ -141,6 +190,31 @@ for (let hi = 0; hi < MAX_HANDS; hi++) {
 const epRows = [];
 let globalIndex = 0;
 let epIndex = 0;
+
+/**
+ * Running per-column statistics.
+ *
+ * LeRobot v3 wants `meta/stats.json`, and it is not decoration: the standard
+ * training recipes normalise inputs and outputs with these, so a dataset
+ * shipped without them cannot be loaded as-is. Accumulated in one pass with
+ * Welford rather than by keeping every value -- a long session is tens of
+ * millions of numbers and there is no reason to hold them.
+ */
+const stats = header.map(() => ({ n: 0, mean: 0, m2: 0, min: Infinity, max: -Infinity }));
+const observe = (cells) => {
+  for (let i = 0; i < cells.length; i++) {
+    const v = cells[i];
+    if (v === '' || v === null || !Number.isFinite(+v)) continue;
+    const x = +v;
+    const s0 = stats[i];
+    s0.n++;
+    const d = x - s0.mean;
+    s0.mean += d / s0.n;
+    s0.m2 += d * (x - s0.mean);
+    if (x < s0.min) s0.min = x;
+    if (x > s0.max) s0.max = x;
+  }
+};
 
 for (const ep of withRobot) {
   const instruction = ep.meta.instruction || ep.meta.title || ep.meta.task || 'unspecified';
@@ -165,12 +239,18 @@ for (const ep of withRobot) {
       ...f.head,
     ];
     for (let hi = 0; hi < MAX_HANDS; hi++) {
+      const v = fingerVectors(f.hands?.[hi]?.j);
+      if (v) cells.push(...v);
+      else for (let k = 0; k < 15; k++) cells.push('');
+    }
+    for (let hi = 0; hi < MAX_HANDS; hi++) {
       const j = f.hands?.[hi]?.j;
       for (let k = 0; k < JOINTS; k++) {
         const p = j?.[k];
         cells.push(p ? p[0] : '', p ? p[1] : '', p ? p[2] : '');
       }
     }
+    observe(cells);
     rows.push(cells.join(','));
     n++;
     globalIndex++;
@@ -188,13 +268,23 @@ for (const ep of withRobot) {
     seed: ep.meta.seed ?? null,
     tier: ep.meta.tier ?? 0,
     result: ep.meta.result ?? null,
+    // success / recovered / aborted. `recovered` is a completed run that had
+    // errors in it, and it is the most useful kind: clean demonstrations never
+    // show a policy what to do after a mistake.
+    outcome: ep.meta.outcome ?? (ep.meta.result === 'success' ? 'success' : 'aborted'),
+    errors: ep.meta.errors ?? 0,
+    // The condition this episode was collected under. Carried through so the
+    // training set can be filtered or balanced by it -- recording the draw in
+    // the episode header and then dropping it at conversion would have been
+    // the same as never drawing it.
+    augment: ep.meta.augment ?? null,
   });
   epIndex++;
 }
 
 const fps = withRobot[0].meta.hz || 30;
 const info = {
-  codebase_version: 'v2.0',
+  codebase_version: 'v3.0',
   robot_type: spec?.model || 'unknown',
   total_episodes: epRows.length,
   total_frames: globalIndex,
@@ -230,6 +320,20 @@ const info = {
   },
 };
 
+const statsOut = {};
+header.forEach((name, k) => {
+  const s0 = stats[k];
+  if (!s0.n) return; // a column empty in every frame says nothing
+  statsOut[name] = {
+    mean: s0.mean,
+    std: s0.n > 1 ? Math.sqrt(s0.m2 / (s0.n - 1)) : 0,
+    min: s0.min,
+    max: s0.max,
+    count: s0.n,
+  };
+});
+await writeFile(path.join(OUT, 'meta', 'stats.json'), JSON.stringify(statsOut, null, 2) + '\n');
+
 await writeFile(path.join(OUT, 'meta', 'info.json'), JSON.stringify(info, null, 2) + '\n');
 await writeFile(
   path.join(OUT, 'meta', 'tasks.jsonl'),
@@ -244,5 +348,8 @@ console.log(
   `\nwrote ${OUT}\n` +
   `  ${epRows.length} episodes, ${globalIndex} frames @ ${fps} Hz\n` +
   `  action ${ACTION_DIM}-dim (${spec?.model || '?'}), hands ${MAX_HANDS} x ${JOINTS} joints\n` +
-  `  ${taskIndex.size} language instruction(s)`,
+  `  ${taskIndex.size} language instruction(s)
+` +
+  `  outcomes: ${['success', 'recovered', 'aborted']
+    .map((o) => `${o} ${epRows.filter((r) => r.outcome === o).length}`).join(', ')}`,
 );

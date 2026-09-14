@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { drawAugmentation } from './Augment.js';
 
 /**
  * Drives one task at a time.
@@ -186,7 +187,7 @@ export class TaskEngine {
     const id = typeof stationOrId === 'string' ? stationOrId : stationOrId.spec.id;
     const entry = this.tasks.get(id);
     if (!entry) return false;
-    if (this.active) this.abort();
+    if (this.active) this.abort({ surface: false });
 
     this.world.dropAll();
     entry.instance.reset?.(entry.ctx);
@@ -198,6 +199,15 @@ export class TaskEngine {
       this.forceSeed ?? ((Math.random() * 0xffffffff) >>> 0),
       this.forceTier ?? (entry.station.cleared ? 1 : 0),
     );
+    // Draw a scene augmentation for this run and tell the operator about it.
+    // See tasks/Augment.js -- the point is that the condition is recorded, not
+    // merely varied.
+    entry.ctx.run.augment = drawAugmentation(entry.ctx.run, {
+      setExposure: (v) => {
+        this._exposure0 ??= this.world.engine?.renderer?.toneMappingExposure ?? 1.12;
+        if (this.world.engine?.renderer) this.world.engine.renderer.toneMappingExposure = v;
+      },
+    });
     entry.instance.arm?.(entry.ctx);
 
     this.active = entry;
@@ -228,30 +238,65 @@ export class TaskEngine {
     this.logger.start(entry.spec.id, entry.spec.title, {
       seed: entry.ctx.run.seed,
       tier: entry.ctx.run.tier,
+      augment: entry.ctx.run.augment?.id,
+      augmentEn: entry.ctx.run.augment?.en,
     });
     this.hud.showTask(entry.spec, this.steps);
+    const aug = entry.ctx.run.augment;
+    if (aug && aug.id !== 'none') {
+      this.hud.toast(aug.label.replace(/\*\*/g, ''), 'info', `AUGMENT · ${aug.en.toUpperCase()}`);
+    }
     this.audio?.play('start');
     this._advance();
     return true;
   }
 
-  abort() {
+  /**
+   * @param {{surface?: boolean}} [opts] `surface: false` when the abort is only
+   *   clearing the way for another run -- a retry or walking up to a different
+   *   bay. Those still record, but they must not pop the annotation bench over
+   *   the task that is about to start.
+   */
+  /** Undo anything an augmentation changed about the world. */
+  _restoreScene() {
+    if (this._exposure0 != null && this.world.engine?.renderer) {
+      this.world.engine.renderer.toneMappingExposure = this._exposure0;
+    }
+  }
+
+  abort({ surface = true } = {}) {
     if (!this.active) return;
-    this.logger.stop('aborted', { steps: this.stepIndex });
+    this._restoreScene();
+    // Kept, labelled, and sent to the annotation bench like any other episode.
+    // An abandoned run is a demonstration of the state the operator got stuck
+    // in, which is exactly the state a policy will also get stuck in.
+    const ep = this.logger.stop('aborted', {
+      outcome: 'aborted',
+      steps: this.stepIndex,
+      errors: this.errors,
+      reachedStep: this.steps[this.stepIndex]?.id || null,
+    });
     this.active.station.setState(this.active.station.cleared ? 'cleared' : 'idle');
+    const spec = this.active.spec;
+    const station = this.active.station;
     this.active.instance.reset?.(this.active.ctx);
     this.world.dropAll();
     this.active = null;
     this.steps = [];
     this.stepIndex = -1;
     this.hud.hideTask();
+    // Only offer it for labelling if there is something to label. A run
+    // abandoned after two seconds is a mis-click, not a demonstration.
+    if (ep && surface && ep.duration > 3 && ep.frames.length > 45) {
+      this.onEpisode?.(ep, spec, station);
+    }
     this.factory.setHubText('임무 선택', 'MISSION BOARD  ·  8 BAYS');
   }
 
   retry() {
     const id = this.active?.spec.id ?? this._lastId;
     if (!id) return;
-    this.abort();
+    this.abort({ surface: false });
     this.start(id);
   }
 
@@ -318,13 +363,24 @@ export class TaskEngine {
     const score = timeScore * 0.55 + errScore * 0.45;
     const rank = score > 0.88 ? 'S' : score > 0.72 ? 'A' : score > 0.52 ? 'B' : 'C';
 
+    // `outcome` is not the same question as `result`.
+    //
+    // A run that was fumbled and then put right is the most valuable thing a
+    // visitor can leave behind: standard demonstrations under-represent errors
+    // and corrections, and a policy trained only on clean runs has never seen
+    // what to do after a mistake. So a completed run with errors in it is
+    // labelled `recovered`, not lumped in with the clean ones, and the export
+    // carries the distinction through to the training set.
+    const outcome = this.errors > 0 ? 'recovered' : 'success';
     const ep = this.logger.stop('success', {
+      outcome,
       steps: this.steps.length,
       errors: this.errors,
       rank,
       score: Math.round(score * 100),
     });
 
+    this._restoreScene();
     station.setState('cleared');
     this._lastId = spec.id;
 
