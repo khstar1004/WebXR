@@ -145,6 +145,7 @@ export async function run() {
       if (v > 0.05 && v < 0.35) mid = v;
     }
     check('remote hand is interpolated between samples', mid !== null, mid === null ? `snapped: ${seen.join(' ')}` : `x=+${mid.toFixed(2)} of 0.40`);
+    check('the draw delay is measured off the link', peerRec.delay >= 0.1 && peerRec.delay <= 0.3, `${(peerRec.delay * 1000).toFixed(0)} ms`);
     tick(14); // well past B
     const end = rh.position.x - hp.x;
     check('...and arrives at the newest sample', near(end, 0.4, 0.02), `x=+${end.toFixed(2)}`);
@@ -382,6 +383,11 @@ export async function run() {
     check('follow camera hangs behind the head', spec.view === 'follow' && back > 0.9 && back < 2.2, `d=${back.toFixed(2)}`);
     // The inset: drawn from the head, scissored, and the viewport put back.
     check('third person draws the headset inset', spec.insetOn && !document.getElementById('pov-inset').classList.contains('hidden'));
+    spec.insetEnabled = false;
+    tick(1);
+    check('...and can be switched off', !spec.insetOn && document.getElementById('pov-inset').classList.contains('hidden'));
+    spec.insetEnabled = true;
+    tick(1);
     spec.renderInset(E.renderer, E.scene);
     const vp = E.renderer.getViewport(new THREE.Vector4());
     const sz = E.renderer.getSize(new THREE.Vector2());

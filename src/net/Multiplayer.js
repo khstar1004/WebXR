@@ -382,6 +382,14 @@ export class Multiplayer {
       hands: new Map(),
       seen: this._now,
       samples: [],
+      // Inter-arrival statistics of this peer's poses, and the delay drawn
+      // behind the newest sample that they justify. Two packets at 20 Hz is
+      // right for a LAN; a Funnel that batches and jitters needs more, or
+      // the hands stall and leap every time a packet is late.
+      delay: INTERP_DELAY,
+      _lastAt: -1,
+      _iaMean: 1 / POSE_HZ,
+      _iaVar: 0,
     };
     this.peers.set(info.id, peer);
     if (announce) {
@@ -408,7 +416,8 @@ export class Multiplayer {
 
   _onDisconnect() {
     for (const id of [...this.peers.keys()]) this._onLeave(id);
-    this.hud.toast('협업 세션 끊김 · 재접속 중', 'warn');
+    // A deliberate move to another room (joining by code) is not a fault.
+    if (!this.party.switching) this.hud.toast('협업 세션 끊김 · 재접속 중', 'warn');
   }
 
   _remoteHand(peer, id) {
@@ -519,7 +528,7 @@ export class Multiplayer {
   _interpolate(peer) {
     const s = peer.samples;
     if (!s.length) return;
-    const t = this._now - INTERP_DELAY;
+    const t = this._now - (peer.delay || INTERP_DELAY);
     let a = s[0];
     let b = s[0];
     for (let i = 0; i < s.length; i++) {
@@ -598,6 +607,16 @@ export class Multiplayer {
     const peer = this.peers.get(m.from);
     if (!peer) return;
     peer.seen = this._now;
+    if (peer._lastAt >= 0) {
+      const ia = Math.min(1, this._now - peer._lastAt);
+      const d = ia - peer._iaMean;
+      peer._iaMean += d * 0.1;
+      peer._iaVar += (d * d - peer._iaVar) * 0.1;
+      // mean + two sigma of the gap, never below the LAN default, never so far
+      // behind that a spectator's picture is a quarter second late
+      peer.delay = THREE.MathUtils.clamp(peer._iaMean + 2 * Math.sqrt(peer._iaVar), INTERP_DELAY, 0.3);
+    }
+    peer._lastAt = this._now;
 
     // file the sample
     const sample = { t: this._now, head: m.h && m.hq ? { p: m.h, q: m.hq } : null, hands: new Map() };

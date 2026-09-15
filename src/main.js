@@ -596,6 +596,9 @@ const capturePanel = new CapturePanel({
 const annotatePanel = new AnnotatePanel({
   store: annotations,
   capture,
+  onReplay: (id) => replayEpisode(id),
+  onReplayStop: () => replayEpisode(),
+  robotPlaying: (id) => !!(replay?.busy && replay.playing?.ep.id === id),
   onOpenDataset: () => openPanel('dataset', true),
   // Headset only: on a monitor the dataset browser is the more useful button,
   // and the next bay is a Tab away.
@@ -870,29 +873,45 @@ function refreshBootParty() {
  *                   the PC made the session to watch it.
  *   PC alone     -> desktop.
  */
-let hasVR = null; // unknown until supportsVR answers
+let hasVR = null; // unknown until supportsVR answers; true only on a standalone headset
 function updateBootButtons() {
   const vr = net.present.find((p) => p.mode === 'vr') || null;
-  const headset = hasVR === true;
-  btnVR?.classList.toggle('primary', headset);
-  btnSpectate?.classList.toggle('primary', !headset && (!!vr || (!!sessionCode && hasVR === false)));
-  btnDesktop?.classList.toggle('primary', !headset && !vr && !(sessionCode && hasVR === false));
-  if (btnSpectate) btnSpectate.hidden = headset;
+  // A PC in a coded session is there to watch: it made the code, or typed one.
+  const monitor = !HEADSET && !!sessionCode;
+  btnVR?.classList.toggle('primary', HEADSET);
+  btnSpectate?.classList.toggle('primary', !HEADSET && (!!vr || monitor));
+  btnDesktop?.classList.toggle('primary', !HEADSET && !vr && !monitor);
+  if (btnSpectate) btnSpectate.hidden = HEADSET;
   if (spectateStatus) {
     spectateStatus.textContent = vr
-      ? `${vr.name} 헤드셋 작업 중 · 그 시점을 이 화면에서`
+      ? vr.avatar._has
+        ? `${vr.name} 헤드셋 작업 중 · 그 시점을 이 화면에서`
+        : `${vr.name} 헤드셋 준비 중 · 첫 포즈가 오면 그 시점으로`
       : sessionCode
         ? '헤드셋이 이 코드로 VR에 들어오면 자동으로 그 시점을 봅니다'
         : '헤드셋 사용자의 시점을 이 화면에서 · 손 없음';
   }
-  // The PC that made the session is the monitor. The moment the headset is
-  // in, the boot card gets out of the way -- no click at a screen nobody is
-  // sitting at.
-  if (vr && sessionCode && hasVR === false && !spectator.enabled && !boot.classList.contains('hidden')) {
-    enterSpectate();
-    spectator.watch(vr.id);
-  }
+  maybeAutoSpectate(vr);
 }
+/**
+ * The PC that made the session is the monitor: once the headset is in and
+ * has sent a pose, the boot card gets out of the way -- no click at a screen
+ * nobody is sitting at. Not before the pose: switching onto a peer that had
+ * no head yet put an empty aisle on the screen with a "관전 대상 없음" toast
+ * over it, and the moment the headset joined looked like the monitor broke.
+ * @param {{id:string, avatar:{_has:boolean}}|null} [vr]
+ */
+function maybeAutoSpectate(vr = net.present.find((p) => p.mode === 'vr') || null) {
+  if (!vr || HEADSET || !sessionCode || spectator.enabled || boot.classList.contains('hidden')) return;
+  if (!vr.avatar._has) return;
+  enterSpectate();
+  spectator.watch(vr.id);
+}
+// The first pose is what the switch waits for, and poses do not go through
+// the peers-changed hook; watch the wire while the card is up.
+party.on('pose', () => {
+  if (!spectator.enabled && !boot.classList.contains('hidden')) maybeAutoSpectate();
+});
 net.onPeersChange = () => {
   refreshBootParty();
   // The mission board lists who else is in the hall, with a way to get to them.
@@ -1015,26 +1034,107 @@ bootMake?.addEventListener('click', async () => {
     return;
   }
   bootMake.disabled = true;
+  // The link is the origin, known now; the code arrives in a moment. Copy
+  // inside the click, where the clipboard is still allowed.
+  await copyText(watchLink());
   party.requestCode();
 });
-party.on('code', async (m) => {
+/** When the code was typed, for the visor to open on the join that follows; 0 otherwise. */
+let vrAfterJoin = 0;
+/** Rewrite the address in place: a manual refresh must land in the same session. */
+function setUrl(mutate) {
+  try {
+    const u = new URL(location.href);
+    mutate(u);
+    history.replaceState(null, '', u.toString());
+  } catch {
+    /* an opaque origin, or history denied: the session still works */
+  }
+}
+/**
+ * Join the session behind `code` on this page, in place. This was a
+ * `location.href` reload: on the headset that meant the whole asset download
+ * again and a boot card coming back as if nothing had happened, which read
+ * as "I typed the code and it refreshed". Only the socket moves now; the
+ * world stays. On a headset, typing the code is also the gesture that opens
+ * the visor: see `vrAfterJoin`.
+ * @param {string} code
+ * @param {{gesture?: boolean}} [o] true when called from the visitor's own input
+ */
+function joinByCode(code, { gesture = false } = {}) {
+  if (!partyOn) {
+    hud.toast('협업 세션이 꺼져 있습니다 (?party=0)', 'warn');
+    return false;
+  }
+  if (code === sessionCode && (party.connected || (party.ws && !party.denied))) return true; // already here
+  sessionCode = code;
+  setUrl((u) => {
+    for (const k of ['room', 'watch', 'spectate']) u.searchParams.delete(k);
+    u.searchParams.set('code', code);
+  });
+  bootPair?.classList.remove('pair-want');
+  if (bootCodeIn) bootCodeIn.value = code;
+  if (bootCodeText) bootCodeText.textContent = `세션 ${code} 연결 중…`;
+  if (bootRoom) bootRoom.value = '';
+  vrAfterJoin = gesture && HEADSET && hasVR ? performance.now() : 0;
+  party.switchTo({ code });
+  refreshBootParty();
+  return true;
+}
+/** Leave the coded session for a named room, in place. */
+function joinRoom(room) {
+  if (!partyOn) return;
+  sessionCode = null;
+  vrAfterJoin = 0;
+  setUrl((u) => {
+    if (room && room !== 'main') u.searchParams.set('room', room);
+    else u.searchParams.delete('room');
+    for (const k of ['name', 'code', 'watch']) u.searchParams.delete(k);
+  });
+  if (bootCodeIn) bootCodeIn.value = '';
+  if (bootCodeText) bootCodeText.textContent = '받은 코드를 넣으면 같은 세션에 들어갑니다';
+  party.switchTo({ room });
+  refreshBootParty();
+}
+party.on('code', (m) => {
+  if (bootMake) bootMake.disabled = false;
   if (!m.code) {
-    if (bootMake) bootMake.disabled = false;
     hud.toast('코드를 받지 못했습니다', 'bad');
     return;
   }
-  // Already in a coded room: the relay just repeated the code. Otherwise the
-  // room behind the new code is a reload away, with the link on the clipboard
-  // and the code on the address so the boot card shows it on the far side.
+  // Already in a coded room: the relay just repeated the code. Otherwise
+  // move into the room behind the new code, right here.
   if (sessionCode === m.code) {
     renderSessionCode();
     return;
   }
-  await copyText(watchLink());
-  const u = new URL(location.href);
-  u.searchParams.delete('room');
-  u.searchParams.set('code', m.code);
-  location.href = u.toString();
+  joinByCode(m.code);
+  hud.toast('세션 개설', 'ok', `코드 ${m.code} · 접속 링크 복사됨`);
+});
+party.on('welcome', () => {
+  if (!sessionCode) return;
+  if (bootCodeText) bootCodeText.innerHTML = `세션 <b>${sessionCode}</b> 연결됨`;
+  // The headset typed the code a moment ago: that is the gesture the visor
+  // needs, if it is still fresh. Otherwise the VR button is lit and waiting.
+  if (vrAfterJoin && performance.now() - vrAfterJoin < 4000) {
+    vrAfterJoin = 0;
+    startVR({ fallbackToDesktop: false }).then((ok) => {
+      if (ok || !vrStatus) return;
+      vrStatus.textContent = `세션 ${sessionCode} 연결됨 · 여기를 눌러 VR로 입장`;
+    });
+  }
+  vrAfterJoin = 0;
+});
+party.on('denied', () => {
+  // The typed code was refused: say so where it was typed and make retyping
+  // one motion. Nothing else has changed; the page is still here.
+  if (bootCodeText) bootCodeText.innerHTML = `<span class="bp-bad">인증코드 ${sessionCode} 가 맞지 않거나 만료됐습니다 · 다시 넣으세요</span>`;
+  bootPair?.classList.add('pair-want');
+  vrAfterJoin = 0;
+  if (bootCodeIn && !boot.classList.contains('hidden')) {
+    bootCodeIn.focus();
+    bootCodeIn.select();
+  }
 });
 document.getElementById('boot-enter')?.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -1044,11 +1144,7 @@ document.getElementById('boot-enter')?.addEventListener('submit', (e) => {
     bootCodeIn?.focus();
     return;
   }
-  if (code === sessionCode && party.connected) return; // already here
-  const u = new URL(location.href);
-  for (const k of ['room', 'watch', 'spectate']) u.searchParams.delete(k);
-  u.searchParams.set('code', code);
-  location.href = u.toString();
+  joinByCode(code, { gesture: true });
 });
 bootCodeIn?.addEventListener('keydown', (e) => e.stopPropagation());
 // Digits only, and the fifth one is the submit: on a headset keyboard the
@@ -1056,7 +1152,7 @@ bootCodeIn?.addEventListener('keydown', (e) => e.stopPropagation());
 bootCodeIn?.addEventListener('input', () => {
   const v = bootCodeIn.value.replace(/\D/g, '').slice(0, 5);
   if (v !== bootCodeIn.value) bootCodeIn.value = v;
-  if (v.length === 5) document.getElementById('boot-enter')?.requestSubmit?.();
+  if (v.length === 5 && v !== sessionCode) document.getElementById('boot-enter')?.requestSubmit?.();
 });
 /** The code box is the thing: on the headset always, on a PC when the link said so. */
 function wantCode() {
@@ -1088,7 +1184,7 @@ const roomUrl = (room) => {
 document.getElementById('boot-join')?.addEventListener('click', () => {
   const room = (bootRoom?.value || '').trim().replace(/[^\w가-힣-]/g, '').slice(0, 24);
   if ((room || 'main') === party.room) return;
-  location.href = roomUrl(room);
+  joinRoom(room || 'main');
 });
 bootRoom?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') document.getElementById('boot-join')?.click();
@@ -1814,6 +1910,11 @@ engine.add((dt, t) => {
   if (robotHasIt) replay.seek(capture.replayTime);
   if (capture.replaying) capture.ghost.visible = !(robotHasIt && !replay.playing.inPlace);
   replay?.update(dt);
+  if (replay && (replay._resW !== innerWidth || replay._resH !== innerHeight)) {
+    replay._resW = innerWidth;
+    replay._resH = innerHeight;
+    replay.setResolution(innerWidth, innerHeight);
+  }
 
   world.update(dt);
   tasks.update(dt);
@@ -2053,29 +2154,39 @@ engine.supportsVR().then((ok) => {
   // VR runtime installed (Link, SteamVR) also answers yes to WebXR, but it is
   // a monitor with a headset attached, not the visitor's device: it keeps the
   // VR button, and stays the monitor for the pairing and the spectating.
-  hasVR = ok && detectHeadset() !== 'desktop';
+  hasVR = ok && HEADSET;
   // A headset's own browser: the pointer is a laser, so the card grows and
   // the keyboard legend goes.
-  boot.classList.toggle('headset', hasVR);
+  boot.classList.toggle('headset', HEADSET);
   if (ok) {
     btnVR.disabled = false;
     // A headset opened this page in its own browser. Without a code yet the
     // next thing is to type one; with one, the next thing is the visor.
-    vrStatus.textContent = !hasVR
+    vrStatus.textContent = !HEADSET
       ? 'PC VR 런타임 감지됨 · 여기서도 VR로 입장할 수 있습니다'
       : sessionCode
         ? `세션 ${sessionCode} · 여기서 VR로 입장하면 PC가 자동으로 관전합니다`
-        : 'Quest Browser 감지됨 · 컨트롤러/핸드트래킹';
-    if (!sessionCode && hasVR) wantCode();
+        : 'Quest Browser 감지됨 · 아래에 PC 화면의 인증코드를 넣으세요';
+    if (!sessionCode && HEADSET) wantCode();
+    // A headset that came in by code has a monitor listening: its voice is
+    // the natural thing to send, so the box is ticked before the visor goes
+    // on (the mic prompt lands on the click, outside VR, where it is easy).
+    if (sessionCode && HEADSET && bootVoice && !bootVoice.checked) {
+      bootVoice.checked = true;
+      const lbl = document.getElementById('boot-voice-label');
+      if (lbl) lbl.textContent = 'PC에 음성 전달';
+    }
   } else {
-    vrStatus.textContent = 'WebXR 헤드셋 없음 — 데스크톱으로 체험하세요';
+    vrStatus.textContent = HEADSET
+      ? 'WebXR을 열 수 없음 — 브라우저 권한/설정을 확인하세요'
+      : 'WebXR 헤드셋 없음 — 데스크톱으로 체험하세요';
   }
   updateBootButtons();
   // A monitor opened on the spectate link needs no click: nothing it does
   // asks for a gesture (no pointer lock, no mic), and the exhibition screen
   // has no keyboard at it anyway. A headset is never a monitor, whatever the
   // link said -- it gets the boot card with VR lit.
-  if (spectateOnLoad && !hasVR && !boot.classList.contains('hidden')) enterSpectate();
+  if (spectateOnLoad && !HEADSET && !boot.classList.contains('hidden')) enterSpectate();
 });
 
 function enterHall(withConsole = true) {
@@ -2168,6 +2279,8 @@ function updateLowerThird(dt) {
       note = `신호 지연 ${age.toFixed(1)}s`;
     }
   }
+  // Healthy: say how far away the relay is, since that is the picture's lag.
+  if (signal === 'live' && party.rtt !== null) note = `${Math.round(party.rtt * 1000)} ms`;
   const i = rt?.steps ? rt.steps.findIndex((s) => s.state === 'active') : -1;
   hud.setLowerThird({
     signal,
@@ -2213,6 +2326,10 @@ function spectateKey(code) {
     case 'KeyE':
       hud.hideResult();
       break;
+    case 'KeyI':
+      spectator.insetEnabled = !spectator.insetEnabled;
+      hud.toast(spectator.insetEnabled ? '헤드셋 시점 인셋 켜짐' : '헤드셋 시점 인셋 꺼짐', 'info', 'INSET · I');
+      break;
     case 'KeyF':
       if (document.fullscreenElement) document.exitFullscreen?.();
       else document.documentElement.requestFullscreen?.().catch?.(() => {});
@@ -2248,17 +2365,31 @@ btnDesktop.onclick = () => {
 
 btnSpectate?.addEventListener('click', enterSpectate);
 
-btnVR.onclick = async () => {
-  enterHall();
+/**
+ * Open the visor. From the button the hall comes up first and a refused
+ * session falls back to the desktop rig, as before. From the code join on a
+ * headset (`fallbackToDesktop: false`) the session is asked for first and
+ * nothing else moves if it is refused -- the visitor is still on the boot
+ * card with the VR button lit, not stranded in a desktop hall with no mouse.
+ * @param {{fallbackToDesktop?: boolean}} [o]
+ * @returns {Promise<boolean>} whether the session opened
+ */
+async function startVR({ fallbackToDesktop = true } = {}) {
+  if (fallbackToDesktop) enterHall();
   try {
     await engine.enterVR();
-    hud.setXR(true);
   } catch (e) {
+    if (!fallbackToDesktop) return false;
     hud.toast('VR 세션 시작 실패', 'bad', String(e.message || e).slice(0, 40));
     desktop.enabled = true;
     desktop.lock();
+    return false;
   }
-};
+  if (!fallbackToDesktop) enterHall();
+  hud.setXR(true);
+  return true;
+}
+btnVR.onclick = () => startVR();
 
 let xrOnboarded = false;
 engine.on('modechange', (m) => {

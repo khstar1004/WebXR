@@ -131,7 +131,7 @@ export class Hud {
       const n = el.querySelector(sel);
       if (n && n.textContent !== text) n.textContent = text;
     };
-    set('.lt-sig', s.signal === 'live' ? 'LIVE' : s.note || '');
+    set('.lt-sig', s.signal === 'live' ? (s.note ? `LIVE · ${s.note}` : 'LIVE') : s.note || '');
     set('.lt-name', s.name || '');
     set('.lt-mode', s.mode || '');
     set('.lt-task', s.task || '');

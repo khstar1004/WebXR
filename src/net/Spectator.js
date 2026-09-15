@@ -70,6 +70,8 @@ export class Spectator {
     this.povCamera = new THREE.PerspectiveCamera(POV_FOV, 16 / 9, 0.05, engine.camera.far);
     this.povCamera.name = 'spectatorPovInset';
     engine.scene.add(this.povCamera);
+    /** The inset can be switched off for a clean 3rd-person picture. */
+    this.insetEnabled = true;
     /** Where the inset sits, in CSS px from the bottom-left; the DOM frame matches. */
     this.inset = { x: 16, y: 236, frac: 0.22 };
     engine.scene.add(this.camera);
@@ -161,10 +163,12 @@ export class Spectator {
   }
 
   /** Peers worth watching: anyone with a pose, headsets first, then by arrival. */
+  /** Peers worth watching: the one running a task first, then headsets, then by arrival. */
   _candidates() {
+    const runner = this.net.remoteTask?.from || null;
     return [...this.net.peers.values()]
       .filter((p) => p.mode !== 'spectator' && p.avatar._has)
-      .sort((a, b) => (b.mode === 'vr') - (a.mode === 'vr'));
+      .sort((a, b) => (b.id === runner) - (a.id === runner) || (b.mode === 'vr') - (a.mode === 'vr'));
   }
 
   _setTarget(id) {
@@ -213,6 +217,14 @@ export class Spectator {
       if (!p) {
         this._tour(dt);
         return;
+      }
+    } else if (!this._pinned) {
+      // Nobody asked for anyone in particular: the picture goes to whoever is
+      // running a task, the moment they start one.
+      const runner = this.net.remoteTask?.from;
+      if (runner && runner !== p.id && this.net.peers.get(runner)?.avatar._has) {
+        this._setTarget(runner);
+        p = this.target;
       }
     } else if (this._pinned && this._pinned !== p.id && this.net.peers.get(this._pinned)?.avatar._has) {
       // the one asked for came back
@@ -308,7 +320,7 @@ export class Spectator {
 
   /** True while the inset is being drawn (3rd person with a target). */
   get insetOn() {
-    return this.enabled && !this.touring && this.view === 'follow' && !!this.target?.avatar._has;
+    return this.enabled && this.insetEnabled && !this.touring && this.view === 'follow' && !!this.target?.avatar._has;
   }
 
   /**
@@ -379,7 +391,7 @@ export class Spectator {
     return (
       `<b>${p.name}</b> ${p.mode === 'vr' ? 'VR' : 'DESKTOP'} 관전 중 &nbsp; ` + task +
       `<kbd>V</kbd> ${this.view === 'pov' ? '3인칭으로' : '1인칭으로'} &nbsp; ` +
-      `<kbd>P</kbd> 대상 전환 &nbsp; <kbd>F</kbd> 전체화면 &nbsp; <kbd>Tab</kbd> 임무 목록 &nbsp; <kbd>T</kbd> 음성`
+      `<kbd>P</kbd> 대상 전환 &nbsp; <kbd>I</kbd> 인셋 &nbsp; <kbd>F</kbd> 전체화면 &nbsp; <kbd>Tab</kbd> 임무 목록 &nbsp; <kbd>T</kbd> 음성`
     );
   }
 }
