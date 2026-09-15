@@ -388,6 +388,14 @@ export async function run() {
     check('...and can be switched off', !spec.insetOn && document.getElementById('pov-inset').classList.contains('hidden'));
     spec.insetEnabled = true;
     tick(1);
+    // R records the picture and hands back a file when stopped.
+    if (typeof MediaRecorder === 'function') {
+      check('the monitor can record its picture', A.toggleScreenRecording() === true && A.screenRecording());
+      check('...and says so', document.getElementById('hud').classList.contains('recording'));
+      A.toggleScreenRecording();
+      await until(() => !A.screenRecording(), 4000);
+      check('...and stops on the second press', !A.screenRecording() && !document.getElementById('hud').classList.contains('recording'));
+    }
     spec.renderInset(E.renderer, E.scene);
     const vp = E.renderer.getViewport(new THREE.Vector4());
     const sz = E.renderer.getSize(new THREE.Vector2());
@@ -431,6 +439,28 @@ export async function run() {
     spec.touch();
     tick(2);
     check('...and hands back on a touch', !spec.touring && E.viewCamera === E.camera && A.desktop.enabled);
+    /* ---- 11. pairing on this page, without a reload --------------------- */
+    // The real flow: the page itself moves between rooms on its own socket.
+    // This used to be a location.href reload, which on a headset was the
+    // whole asset download again; a test that survives it proves it is gone.
+    const home = party.room;
+    const issuer = new Party({ room: 'smoke-issuer-' + home, name: 'issuer' }).connect();
+    await until(() => issuer.connected, 5000);
+    issuer.requestCode();
+    await until(() => /^d{5}$/.test(issuer.code || ''));
+    A.joinByCode(issuer.code);
+    check(
+      'typing a code moves the page into the coded room in place',
+      (await until(() => party.connected && party.room === `code:${issuer.code}`, 5000)) && party.code === issuer.code,
+      `room=${party.room}`,
+    );
+    check('...with the code on the address, not a reload', new URLSearchParams(location.search).get('code') === issuer.code);
+    check('...and the issuer is there', await until(() => net.count === 1 && net.describe() === 'issuer', 5000));
+    A.joinByCode('00000');
+    check('a wrong code typed on the page is refused, page still up', (await until(() => party.denied, 5000)) && !party.connected);
+    A.joinRoom(home);
+    check('...and the page walks back to its own room', (await until(() => party.connected && party.room === home, 5000)) && !party.denied, `room=${party.room}`);
+    issuer.close();
     spec.setEnabled(false);
     party.setMode('desktop');
     A.desktop.enabled = false;

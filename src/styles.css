@@ -88,6 +88,9 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 /* spectating: the picture is somebody else's, so no reticle */
 #hud.spectate #crosshair{display:none}
 #hud.spectate #rs-retry{display:none}
+/* the monitor is being recorded: a plain red badge, top left, out of the captions */
+#hud.recording::after{content:"● REC";position:absolute;left:var(--gutter,18px);bottom:118px;font-family:var(--mono);font-size:12px;
+  letter-spacing:.16em;color:#fff;background:#e8503a;padding:5px 10px;border-radius:4px;animation:lt-blink 1s infinite}
 /* a headset's own browser: laser pointer, no keyboard, bigger targets */
 #boot.headset .boot-keys{display:none}
 #boot.headset .mode-btn{padding:20px 22px}

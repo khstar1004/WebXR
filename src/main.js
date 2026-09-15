@@ -354,8 +354,9 @@ let replay = null;
  * @param {string|null} id a specific episode, else the latest
  * @param {object|null} station restrict "latest" to runs recorded at this bay
  * @param {boolean} inPlace perform on the lobby column
+ * @param {boolean} follow let the annotation bench's playhead drive it
  */
-function replayEpisode(id = null, station = null, inPlace = false) {
+function replayEpisode(id = null, station = null, inPlace = false, follow = false) {
   if (!replay) {
     hud.toast('재현 로봇이 아직 준비되지 않았습니다', 'warn', 'HUMANOID REPLAY · LOADING');
     return true;
@@ -377,7 +378,7 @@ function replayEpisode(id = null, station = null, inPlace = false) {
     );
     return true;
   }
-  if (!replay.play(ep, { inPlace })) {
+  if (!replay.play(ep, { inPlace, follow })) {
     hud.toast('이 기록에는 로봇 관절 데이터가 없습니다', 'warn', 'NO ROBOT DOF IN EPISODE');
     return true;
   }
@@ -596,7 +597,9 @@ const capturePanel = new CapturePanel({
 const annotatePanel = new AnnotatePanel({
   store: annotations,
   capture,
-  onReplay: (id) => replayEpisode(id),
+  // Sent from the bench, the robot is the bench's: its transport and scrubber
+  // drive the humanoid at the bay.
+  onReplay: (id) => replayEpisode(id, null, false, true),
   onReplayStop: () => replayEpisode(),
   robotPlaying: (id) => !!(replay?.busy && replay.playing?.ep.id === id),
   onOpenDataset: () => openPanel('dataset', true),
@@ -1907,7 +1910,7 @@ engine.add((dt, t) => {
   // performing, the humanoid follows its playhead: the pose under the bench's
   // cursor is the pose at the bench.
   const robotHasIt = !!(replay?.busy && capture.replaying && capture.replayId === replay.playing?.ep.id);
-  if (robotHasIt) replay.seek(capture.replayTime);
+  if (robotHasIt && replay.playing.follow) replay.seek(capture.replayTime);
   if (capture.replaying) capture.ghost.visible = !(robotHasIt && !replay.playing.inPlace);
   replay?.update(dt);
   if (replay && (replay._resW !== innerWidth || replay._resH !== innerHeight)) {
@@ -2258,6 +2261,66 @@ function enterSpectate() {
 }
 let wakeLock = null;
 
+/* ---- recording the monitor's picture --------------------------------- */
+//
+// The spectator view is the highlight reel of an exhibition: what the visitor
+// saw and did, from their own eyes or over their shoulder. R records the
+// canvas (with the operator's voice mixed in when we are hearing it) and
+// hands back a WebM when stopped. The DOM captions are not in the picture;
+// the recording is the room, not the dashboard.
+let screenRecorder = null;
+let screenChunks = [];
+function toggleScreenRecording() {
+  if (screenRecorder) {
+    screenRecorder.stop();
+    return false;
+  }
+  if (typeof MediaRecorder !== 'function' || !engine.renderer.domElement.captureStream) {
+    hud.toast('이 브라우저는 화면 녹화를 지원하지 않습니다', 'warn');
+    return false;
+  }
+  const stream = engine.renderer.domElement.captureStream(30);
+  try {
+    const ctx = voice.listener.context;
+    if (ctx && voice.listener.gain) {
+      const dest = ctx.createMediaStreamDestination();
+      voice.listener.gain.connect(dest);
+      for (const t of dest.stream.getAudioTracks()) stream.addTrack(t);
+    }
+  } catch {
+    /* video only */
+  }
+  const type = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  try {
+    screenRecorder = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 6e6 } : undefined);
+  } catch (e) {
+    hud.toast('녹화를 시작할 수 없습니다', 'bad', String(e?.message || e).slice(0, 40));
+    return false;
+  }
+  screenChunks = [];
+  const started = new Date();
+  screenRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size) screenChunks.push(e.data);
+  };
+  screenRecorder.onstop = () => {
+    const blob = new Blob(screenChunks, { type: type || 'video/webm' });
+    const name = `aaf-watch-${started.toISOString().replace(/[:.]/g, '-').slice(0, 19)}.webm`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+    screenRecorder = null;
+    hud.el.hud.classList.remove('recording');
+    hud.toast('녹화 저장됨', 'ok', `${name} · ${(blob.size / 1e6).toFixed(1)} MB`);
+  };
+  screenRecorder.start(1000);
+  hud.el.hud.classList.add('recording');
+  hud.toast('화면 녹화 시작', 'warn', 'REC · R 로 정지 · WebM');
+  return true;
+}
+const screenRecording = () => !!screenRecorder;
+
 /** The audience caption, refreshed ten times a second while spectating. */
 let ltAcc = 0;
 function updateLowerThird(dt) {
@@ -2325,6 +2388,9 @@ function spectateKey(code) {
       break;
     case 'KeyE':
       hud.hideResult();
+      break;
+    case 'KeyR':
+      toggleScreenRecording();
       break;
     case 'KeyI':
       spectator.insetEnabled = !spectator.insetEnabled;
@@ -2438,7 +2504,9 @@ window.AAF = {
   // forcing a profile or checking where the walk mask says you may stand is
   // exactly what you want to do then.
   questProfile, comfort, teleport, toast3d, net, party, voice, goToPeer, spectator, enterSpectate, desktop,
-  abortTask, goToNextBay, goToStation, stepCard, tryStartNearby,
+  // The pairing flow, for the smoke test and the console: no reloads in it.
+  joinByCode, joinRoom, startVR,
+  abortTask, goToNextBay, goToStation, stepCard, tryStartNearby, toggleScreenRecording, screenRecording,
   view, setEyeOffset, setTurnMode, setHandedness,
   walk: {
     test: (x, z) => (walkTest ? walkTest(x, z) : true),

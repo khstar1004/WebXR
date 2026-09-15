@@ -391,7 +391,7 @@ export class Spectator {
     return (
       `<b>${p.name}</b> ${p.mode === 'vr' ? 'VR' : 'DESKTOP'} 관전 중 &nbsp; ` + task +
       `<kbd>V</kbd> ${this.view === 'pov' ? '3인칭으로' : '1인칭으로'} &nbsp; ` +
-      `<kbd>P</kbd> 대상 전환 &nbsp; <kbd>I</kbd> 인셋 &nbsp; <kbd>F</kbd> 전체화면 &nbsp; <kbd>Tab</kbd> 임무 목록 &nbsp; <kbd>T</kbd> 음성`
+      `<kbd>P</kbd> 대상 전환 &nbsp; <kbd>I</kbd> 인셋 &nbsp; <kbd>R</kbd> 녹화 &nbsp; <kbd>F</kbd> 전체화면 &nbsp; <kbd>Tab</kbd> 임무 목록 &nbsp; <kbd>T</kbd> 음성`
     );
   }
 }
