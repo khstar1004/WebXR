@@ -418,6 +418,8 @@ export async function run() {
     spec._lastInput = -1000;
     tick(3);
     check('an idle monitor tours the bays', spec.touring && E.viewCamera === spec.camera);
+    tick(8); // the caption refreshes at 10 Hz
+    check('...and the caption names the bay shown', !!spec.tourStation && document.getElementById('lower-third').textContent.includes(spec.tourStation.spec.title));
     const onStand = F.stations.some((st) => spec.camera.position.distanceTo(new THREE.Vector3(st.standPoint.x, 1.62, st.standPoint.z)) < 1.2);
     check('...from where an operator would stand', onStand);
     spec.touch();

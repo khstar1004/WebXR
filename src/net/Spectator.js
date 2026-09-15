@@ -301,6 +301,11 @@ export class Spectator {
     }
   }
 
+  /** The bay the idle tour is showing right now, or null. */
+  get tourStation() {
+    return this.touring ? this.tourStations[this._tourI] || null : null;
+  }
+
   /** True while the inset is being drawn (3rd person with a target). */
   get insetOn() {
     return this.enabled && !this.touring && this.view === 'follow' && !!this.target?.avatar._has;

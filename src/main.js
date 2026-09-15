@@ -2182,9 +2182,12 @@ function updateLowerThird(dt) {
       ? entry.spec.title
       : p
         ? '임무 대기 · 베이로 이동 중'
-        : party.code
-          ? `헤드셋에서 코드 ${party.code} 입력`
-          : `방 ${party.room}`,
+        : spectator.tourStation
+          ? `베이 순회 · ${String(spectator.tourStation.spec.index).padStart(2, '0')} ${spectator.tourStation.spec.title}` +
+            (party.code ? ` · 코드 ${party.code}` : '')
+          : party.code
+            ? `헤드셋에서 코드 ${party.code} 입력`
+            : `방 ${party.room}`,
     step: i >= 0 ? `${i + 1}/${rt.steps.length}` : '',
     label: i >= 0 ? rt.steps[i].label : '',
     time: rt ? rt.time + (net._now - (rt.at ?? net._now)) : null,
