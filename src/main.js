@@ -747,10 +747,17 @@ tasks.onResult = (r, station) => {
 
 const query = new URLSearchParams(location.search);
 const partyOn = query.get('party') !== '0';
+// Is this page open in a standalone headset's own browser (Quest, Pico...)?
+// Decided by user agent, not by WebXR support: a PC with the Oculus app or
+// SteamVR installed answers yes to `immersive-vr` too, and that PC is the
+// monitor, not the visor. Reading "headset" off XR support hid the spectate
+// button on exactly such PCs and kept the auto-switch from ever firing.
+const HEADSET = detectHeadset() !== 'desktop';
 // A five-digit session code on the address joins by code instead of by room
 // name: that is how a headset and a monitor find each other without anyone
-// typing a room name into a headset.
-const sessionCode = /^\d{5}$/.test(query.get('code') || '') ? query.get('code') : null;
+// typing a room name into a headset. Changes when a code is typed or issued
+// on this page -- the room is switched in place, never by reload.
+let sessionCode = /^\d{5}$/.test(query.get('code') || '') ? query.get('code') : null;
 const party = new Party({
   room: (query.get('room') || 'main').slice(0, 40),
   name: (query.get('name') || `OP-${Math.floor(10 + Math.random() * 90)}`).slice(0, 24),
@@ -2031,18 +2038,24 @@ engine.supportsVR().then((ok) => {
   // Assets are in by the time this runs, so the download narration above is
   // finished with; this is the line the operator acts on.
   bootStatus.seal();
-  hasVR = ok;
+  // "Headset" here means a standalone one browsing on its own. A PC with a
+  // VR runtime installed (Link, SteamVR) also answers yes to WebXR, but it is
+  // a monitor with a headset attached, not the visitor's device: it keeps the
+  // VR button, and stays the monitor for the pairing and the spectating.
+  hasVR = ok && detectHeadset() !== 'desktop';
   // A headset's own browser: the pointer is a laser, so the card grows and
   // the keyboard legend goes.
-  boot.classList.toggle('headset', ok);
+  boot.classList.toggle('headset', hasVR);
   if (ok) {
     btnVR.disabled = false;
     // A headset opened this page in its own browser. Without a code yet the
     // next thing is to type one; with one, the next thing is the visor.
-    vrStatus.textContent = sessionCode
-      ? `세션 ${sessionCode} · 여기서 VR로 입장하면 PC가 자동으로 관전합니다`
-      : 'Quest Browser 감지됨 · 컨트롤러/핸드트래킹';
-    if (!sessionCode) wantCode();
+    vrStatus.textContent = !hasVR
+      ? 'PC VR 런타임 감지됨 · 여기서도 VR로 입장할 수 있습니다'
+      : sessionCode
+        ? `세션 ${sessionCode} · 여기서 VR로 입장하면 PC가 자동으로 관전합니다`
+        : 'Quest Browser 감지됨 · 컨트롤러/핸드트래킹';
+    if (!sessionCode && hasVR) wantCode();
   } else {
     vrStatus.textContent = 'WebXR 헤드셋 없음 — 데스크톱으로 체험하세요';
   }
@@ -2051,7 +2064,7 @@ engine.supportsVR().then((ok) => {
   // asks for a gesture (no pointer lock, no mic), and the exhibition screen
   // has no keyboard at it anyway. A headset is never a monitor, whatever the
   // link said -- it gets the boot card with VR lit.
-  if (spectateOnLoad && !ok && !boot.classList.contains('hidden')) enterSpectate();
+  if (spectateOnLoad && !hasVR && !boot.classList.contains('hidden')) enterSpectate();
 });
 
 function enterHall(withConsole = true) {
