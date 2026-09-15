@@ -18,7 +18,7 @@ import { Site, PANGYO } from './world/Site.js';
 import { BRAND } from './config.js';
 import { Comfort } from './core/Comfort.js';
 import { Teleport } from './core/Teleport.js';
-import { QuestProfile } from './core/QuestProfile.js';
+import { QuestProfile, detectHeadset } from './core/QuestProfile.js';
 import { Clearance } from './world/Clearance.js';
 import { Wayfinding } from './world/Wayfinding.js';
 import { collectProtected, collectExposed, mergeStatics } from './world/mergeStatics.js';
@@ -146,7 +146,7 @@ bootStatus.say(bootHasXR ? '헤드셋 감지됨 · 프롭 에셋 받는 중…' 
 // build reads them, so they have to be in memory before the first bay stands.
 // `?pbr=0` keeps the synthetic grain, for a headset that cannot afford three
 // texture reads per map.
-const PBR = new URLSearchParams(location.search).get('pbr') !== '0';
+const PBR = new URLSearchParams(location.search).get('pbr') !== '0' && detectHeadset() !== 'quest2';
 await Promise.all([preloadModels(), PBR ? loadSurfaces() : Promise.resolve(0)]);
 
 // The environment is a captured location by default; ?site=none falls back to
@@ -769,6 +769,19 @@ const net = new Multiplayer({ engine, hands, world, tasks, factory, panel, hud, 
 // The monitor next to the headset: same room, no hands, the picture drawn
 // from whoever is wearing the visor. `?spectate=1` opens straight into it.
 const spectator = new Spectator({ engine, net, hands, desktop, hud });
+spectator.setTour(factory.stations);
+for (const ev of ['keydown', 'mousedown', 'mousemove', 'wheel', 'touchstart']) {
+  addEventListener(ev, () => spectator.touch(), { passive: true });
+}
+// A step going green is felt as well as heard: both controllers tick. The
+// party hooked this callback first (it reports the step); chain, not replace.
+{
+  const report = tasks.onStepChange;
+  tasks.onStepChange = () => {
+    report?.();
+    if (engine.mode === 'xr') for (const h of hands.xrHands) hands.pulse(h, 0.5, 70);
+  };
+}
 // Same walk mask as the boom. This used to be set up in the site block above,
 // which runs before this line: a `const` read before its declaration throws,
 // the module died on the boot card, and neither entry button did anything.
@@ -796,6 +809,7 @@ const bootVoice = document.getElementById('boot-voice');
 const mlPeers = document.getElementById('ml-peers');
 if (bootRoom) bootRoom.value = party.room === 'main' ? '' : party.room;
 
+const bootT0 = performance.now();
 function refreshBootParty() {
   if (!bootPartyText) return;
   if (!partyOn) {
@@ -809,7 +823,15 @@ function refreshBootParty() {
     return;
   }
   if (!party.connected) {
-    bootPartyText.textContent = sessionCode ? `세션 ${sessionCode} 연결 중…` : '협업 세션 연결 중…';
+    // Eight seconds is past the first two reconnect attempts: this is not a
+    // slow link, it is a server that is not there, and the card should say so
+    // rather than spin.
+    bootPartyText.textContent =
+      performance.now() - bootT0 > 8000
+        ? '릴레이에 연결할 수 없습니다 · 서버(npm run preview)가 켜져 있는지, 주소가 맞는지 확인하세요'
+        : sessionCode
+          ? `세션 ${sessionCode} 연결 중…`
+          : '협업 세션 연결 중…';
     return;
   }
   const who = net.describe();
@@ -1767,6 +1789,12 @@ engine.add((dt, t) => {
       grip(L),
     );
   }
+  // When the annotation bench is scrubbing the same episode the humanoid is
+  // performing, the humanoid follows its playhead: the pose under the bench's
+  // cursor is the pose at the bench.
+  const robotHasIt = !!(replay?.busy && capture.replaying && capture.replayId === replay.playing?.ep.id);
+  if (robotHasIt) replay.seek(capture.replayTime);
+  if (capture.replaying) capture.ghost.visible = !(robotHasIt && !replay.playing.inPlace);
   replay?.update(dt);
 
   world.update(dt);

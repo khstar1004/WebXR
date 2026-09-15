@@ -549,6 +549,21 @@ export async function run() {
     tick(2);
     check('step card goes when the run is abandoned', SC.mesh.visible === false);
     F.stations[1].setState('idle');
+    /* ---- 18c. a step completing is felt --------------------------------- */
+    const multi = F.stations.find((s) => (T.tasks.get(s.spec.id)?.instance.steps || []).length > 1) || F.stations[1];
+    const pulses = [];
+    const realPulse = HS.pulse;
+    HS.pulse = (h, s) => pulses.push(s);
+    T.start(multi);
+    pulses.length = 0;
+    T._advance();
+    check('a step completing ticks the controllers', pulses.length >= 1, `${pulses.length} pulses`);
+    HS.pulse = realPulse;
+    A.abortTask();
+    tick(1);
+    multi.setState(multi.cleared ? 'cleared' : 'idle');
+
+    /* ---- 19. next bay: head on the stand point, facing the bench ---------- */
     const target = F.stations.find((s) => !s.cleared) || F.stations[0];
     A.goToNextBay();
     E.camera.updateWorldMatrix(true, false);

@@ -33,6 +33,11 @@ import * as THREE from 'three';
 
 const POV_FOV = 88; // near a Quest's horizontal field, for a picture that reads like the visor
 const FOLLOW_FOV = 56;
+// With nobody to watch and nobody at the keyboard, the monitor shows the
+// hall instead of an empty aisle: one bay after another, from where an
+// operator would stand, until a headset arrives or someone touches the PC.
+const IDLE_S = 20; // seconds without input before the tour starts
+const TOUR_S = 7; // seconds per bay
 
 export class Spectator {
   /**
@@ -67,6 +72,23 @@ export class Spectator {
     this._first = true;
     this._walkable = null;
     this._cycle = 0;
+
+    /** Stations the idle tour visits, in order; empty disables it. */
+    this.tourStations = [];
+    this.touring = false;
+    this._clock = 0;
+    this._lastInput = 0;
+    this._tourI = -1;
+    this._tourT = 0;
+  }
+
+  setTour(stations) {
+    this.tourStations = stations || [];
+  }
+
+  /** Somebody is at this keyboard: no touring for a while. */
+  touch() {
+    this._lastInput = this._clock;
   }
 
   setWalkable(fn) {
@@ -92,6 +114,7 @@ export class Spectator {
     this.hands.desktopModelVisible = !on;
     if (!on) {
       this._pinned = null;
+      this._endTour();
       this._setTarget(null);
     }
   }
@@ -164,6 +187,7 @@ export class Spectator {
 
   update(dt) {
     if (!this.enabled) return;
+    this._clock += dt;
 
     // No local hand: the one the desktop rig carries would otherwise hover and
     // highlight whatever the rig happens to be parked next to.
@@ -179,13 +203,17 @@ export class Spectator {
       const pick = pinned?.avatar._has ? pinned : this._candidates()[0] || null;
       this._setTarget(pick ? pick.id : null);
       p = this.target;
-      if (!p) return;
+      if (!p) {
+        this._tour(dt);
+        return;
+      }
     } else if (this._pinned && this._pinned !== p.id && this.net.peers.get(this._pinned)?.avatar._has) {
       // the one asked for came back
       this._setTarget(this._pinned);
       p = this.target;
     }
 
+    if (this.touring) this._endTour();
     const head = p.avatar.group;
     if (this.view === 'pov') {
       this.camera.position.copy(head.position);
@@ -219,6 +247,53 @@ export class Spectator {
     this.camera.lookAt(this._look);
   }
 
+  _tour(dt) {
+    const list = this.tourStations;
+    if (!list.length || this._clock - this._lastInput < IDLE_S) {
+      if (this.touring) this._endTour();
+      return;
+    }
+    if (!this.touring) {
+      this.touring = true;
+      this._tourI = -1;
+      this._tourT = TOUR_S; // cut to the first bay at once
+      this.engine.setViewCamera(this.camera);
+      this.desktop.enabled = false;
+      this.desktop.unlock();
+      this.camera.fov = FOLLOW_FOV;
+      this.camera.updateProjectionMatrix();
+    }
+    this._tourT += dt;
+    if (this._tourT >= TOUR_S) {
+      this._tourT = 0;
+      this._tourI = (this._tourI + 1) % list.length;
+    }
+    const st = list[this._tourI];
+    // From the stand point, a step back, easing in over the dwell so the
+    // shot is never quite still; cuts between bays rather than flights, so
+    // the picture never passes through a wall.
+    const k = this._tourT / TOUR_S;
+    _fwd.set(st.position.x - st.standPoint.x, 0, st.position.z - st.standPoint.z);
+    if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, -1);
+    _fwd.normalize();
+    this.camera.position.set(st.standPoint.x, 1.62, st.standPoint.z).addScaledVector(_fwd, -0.9 + 0.35 * k);
+    _target.set(st.position.x, 1.0, st.position.z);
+    this.camera.lookAt(_target);
+  }
+
+  _endTour() {
+    if (!this.touring) return;
+    this.touring = false;
+    this.camera.fov = this.view === 'pov' ? POV_FOV : FOLLOW_FOV;
+    this.camera.updateProjectionMatrix();
+    this._first = true;
+    // A target that just appeared has taken the picture already.
+    if (!this.target) {
+      this.engine.setViewCamera(null);
+      this.desktop.enabled = true;
+    }
+  }
+
   /** Pull the boom in to the last open floor sample between the head and it. */
   _collide(from, to) {
     if (!this._walkable) return;
@@ -239,7 +314,9 @@ export class Spectator {
   promptHtml() {
     const p = this.target;
     if (!p) {
-      return `관전 대기 &nbsp; 헤드셋이 방에 들어오면 자동으로 그 시점을 봅니다 &nbsp; <kbd>WASD</kbd> 둘러보기 &nbsp; <kbd>Tab</kbd> 임무 목록`;
+      return this.touring
+        ? `관전 대기 · 베이 순회 중 &nbsp; 헤드셋이 방에 들어오면 자동으로 그 시점을 봅니다 &nbsp; 아무 키나 누르면 자유 이동`
+        : `관전 대기 &nbsp; 헤드셋이 방에 들어오면 자동으로 그 시점을 봅니다 &nbsp; <kbd>WASD</kbd> 둘러보기 &nbsp; <kbd>Tab</kbd> 임무 목록`;
     }
     // The run in progress, as the runner's machine last reported it.
     const rt = this.net.remoteTask;

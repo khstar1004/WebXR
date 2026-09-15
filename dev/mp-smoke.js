@@ -350,10 +350,11 @@ export async function run() {
     net.peers.get(peerId).seen = net._now;
     tick(8);
     check('...and recovers', lt.dataset.signal === 'live');
-    send({ t: 'task_end', id: st9.spec.id, outcome: 'success', result: { rank: 'B', time: 12.5, errors: 1, frames: 300, best: false } });
+    send({ t: 'task_end', id: st9.spec.id, outcome: 'success', result: { rank: 'B', time: 12.5, errors: 1, frames: 300, best: false, q: { grade: 'A', score: 91 } } });
     await until(() => !net.remoteTask);
     tick(2);
     check('their result lands on the monitor', A.hud.resultOpen && taskEl.classList.contains('hidden'));
+    check('...with the data quality grade', document.querySelector('#result .rs-stats')?.textContent.includes('A 91'));
     check('the run is audible on the monitor', played.includes('step') && played.includes('complete'), played.join(','));
     if (T.audio) T.audio.play = realPlay;
     A.hud.hideResult();
@@ -390,6 +391,15 @@ export async function run() {
     check('...and takes its hands with it', HS.remoteHands.length === 0 && !HS.active.some((h) => h.kind === 'remote'));
     tick(3);
     check('spectator hands the picture back when the peer leaves', spec.target === null && E.viewCamera === E.camera && A.desktop.enabled);
+    // Left alone long enough, the monitor tours the bays; a touch ends it.
+    spec._lastInput = -1000;
+    tick(3);
+    check('an idle monitor tours the bays', spec.touring && E.viewCamera === spec.camera);
+    const onStand = F.stations.some((st) => spec.camera.position.distanceTo(new THREE.Vector3(st.standPoint.x, 1.62, st.standPoint.z)) < 1.2);
+    check('...from where an operator would stand', onStand);
+    spec.touch();
+    tick(2);
+    check('...and hands back on a touch', !spec.touring && E.viewCamera === E.camera && A.desktop.enabled);
     spec.setEnabled(false);
     party.setMode('desktop');
     A.desktop.enabled = false;

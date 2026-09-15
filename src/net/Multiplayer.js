@@ -272,7 +272,14 @@ export class Multiplayer {
         id: entry.spec.id,
         outcome,
         result: result
-          ? { rank: result.rank, time: r3(result.time), errors: result.errors, frames: result.frames, best: !!result.best }
+          ? {
+              rank: result.rank,
+              time: r3(result.time),
+              errors: result.errors,
+              frames: result.frames,
+              best: !!result.best,
+              q: result.quality ? { grade: result.quality.grade, score: result.quality.score } : null,
+            }
           : null,
       });
     };
@@ -945,7 +952,7 @@ export class Multiplayer {
       if (this.watching) {
         // The monitor gets the result card too; it clears itself, since
         // nobody is sitting at that keyboard to dismiss it.
-        this.hud.showResult({ ...m.result, spec: entry.spec, primitives: entry.spec.primitives || [], quality: null });
+        this.hud.showResult({ ...m.result, spec: entry.spec, primitives: entry.spec.primitives || [], quality: m.result.q || null });
         clearTimeout(this._resultTimer);
         this._resultTimer = setTimeout(() => this.hud.hideResult(), 8000);
       }
