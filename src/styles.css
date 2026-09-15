@@ -88,6 +88,14 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 /* spectating: the picture is somebody else's, so no reticle */
 #hud.spectate #crosshair{display:none}
 #hud.spectate #rs-retry{display:none}
+/* a headset's own browser: laser pointer, no keyboard, bigger targets */
+#boot.headset .boot-keys{display:none}
+#boot.headset .mode-btn{padding:20px 22px}
+#boot.headset .mode-btn b{font-size:18px}
+#boot.headset .mode-btn small{font-size:13px}
+#boot.headset .boot-pair input{width:168px;font-size:28px;padding:10px 10px}
+#boot.headset .boot-pair button,#boot.headset .boot-party button{font-size:14px;padding:10px 18px}
+#boot.headset .boot-pair,#boot.headset .boot-party{font-size:13px}
 /* pairing row: make a session on this side, or type the code from the other */
 .boot-pair{margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:var(--mono);font-size:11px;
   letter-spacing:.04em;color:var(--dim)}

@@ -540,6 +540,11 @@ export async function run() {
     check('...and says which step', SC.shown?.step === 1 && SC.shown?.total === T.steps.length);
     const scd = SC.mesh.position.distanceTo(head());
     check('...a metre or so ahead, below the eyes', scd > 0.9 && scd < 1.5 && SC.mesh.position.y < head().y - 0.3, `${scd.toFixed(2)} m`);
+    // Stalled on a step: the card carries the clock and the hint, once nudged.
+    T.time = 31;
+    tick(2); // the nudge lands one frame after the card reads the clock
+    check('a stalled step is called out on the card', String(SC.shown?.hint || '').startsWith('⏱'), SC.shown?.hint);
+    check('...and nudged once in the room', toast3d.mesh.visible === true);
     A.abortTask();
     tick(2);
     check('step card goes when the run is abandoned', SC.mesh.visible === false);

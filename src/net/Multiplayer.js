@@ -889,6 +889,11 @@ export class Multiplayer {
     if (this.tasks.mirrored !== entry) {
       if (!this.tasks.mirrorStart(m.id, m.seed, m.tier)) return;
     }
+    // A step going green on their machine is a tick heard on this one --
+    // the same cue the runner hears, so a monitor sounds like the run it shows.
+    const doneBefore = this.remoteTask?.id === m.id ? this.remoteTask.steps.filter((s) => s.state === 'done').length : -1;
+    const doneAfter = (m.steps || []).filter((s) => s.state === 'done').length;
+    if (doneBefore >= 0 && doneAfter > doneBefore) this.tasks.audio?.play('step');
     this.remoteTask = { id: m.id, from: m.from, seed: m.seed, tier: m.tier, steps: m.steps, hint: m.hint, time: m.time, stats: m.stats || null };
     this._drawRemoteTask(entry);
   }
@@ -927,6 +932,7 @@ export class Multiplayer {
     if (this.remoteTask?.id === m.id) this.remoteTask = null;
     this._clearRemoteHud();
     if (m.result) {
+      this.tasks.audio?.play('complete');
       this.panel.attachTo(entry.station);
       this.panel.showResult(entry.spec, { ...m.result, spec: entry.spec });
       this.hud.toast(`${peer?.name || '동료'} · ${entry.spec.title} 완료`, 'ok', `RANK ${m.result.rank} · ${m.result.time.toFixed(1)}s`);

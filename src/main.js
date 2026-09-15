@@ -1006,6 +1006,13 @@ document.getElementById('boot-enter')?.addEventListener('submit', (e) => {
   location.href = u.toString();
 });
 bootCodeIn?.addEventListener('keydown', (e) => e.stopPropagation());
+// Digits only, and the fifth one is the submit: on a headset keyboard the
+// "접속" button is one more thing to aim at.
+bootCodeIn?.addEventListener('input', () => {
+  const v = bootCodeIn.value.replace(/\D/g, '').slice(0, 5);
+  if (v !== bootCodeIn.value) bootCodeIn.value = v;
+  if (v.length === 5) document.getElementById('boot-enter')?.requestSubmit?.();
+});
 /** The code box is the thing: on the headset always, on a PC when the link said so. */
 function wantCode() {
   if (sessionCode) return;
@@ -1668,6 +1675,11 @@ const _subject = new THREE.Vector3();
 const _rotQ = new THREE.Quaternion();
 const _rotE = new THREE.Euler(0, 0, 0, 'YXZ');
 let armedStation = null;
+// How long the operator has been on the same step, for the nudge below.
+const STALL_S = 30;
+let stepKey = '';
+let stepT0 = 0;
+let stepNudged = false;
 
 engine.add((dt, t) => {
   if (engine.mode === 'xr') {
@@ -1785,13 +1797,27 @@ engine.add((dt, t) => {
   // standing in, or nothing.
   if (tasks.active) {
     const s = tasks.steps[tasks.stepIndex];
+    // Stuck on a step: say so once, and keep the hint in front of them. A
+    // visitor who has stalled is usually looking at the wrong thing, and the
+    // hint is written for exactly that.
+    const key = `${tasks.active.spec.id}:${tasks.stepIndex}`;
+    if (key !== stepKey) {
+      stepKey = key;
+      stepT0 = tasks.time;
+      stepNudged = false;
+    }
+    const stuck = tasks.time - stepT0;
+    if (stuck > STALL_S && !stepNudged) {
+      stepNudged = true;
+      hud.toast(`이 단계에서 ${STALL_S}초째`, 'warn', s?.hint ? `힌트 · ${s.hint}` : '막히면 손목 메뉴 → 임무 중단');
+    }
     stepCard.set({
       kind: 'task',
       title: tasks.active.spec.title,
       step: tasks.stepIndex + 1,
       total: tasks.steps.length,
       label: s?.label || '',
-      hint: s?.hint || '',
+      hint: stuck > STALL_S ? `⏱ ${Math.floor(stuck)}s · ${s?.hint || '막히면 손목 메뉴에서 중단할 수 있습니다'}` : s?.hint || '',
       time: tasks.time,
     });
   } else if (armedStation && !tasks.mirrored) {
@@ -1969,6 +1995,9 @@ engine.supportsVR().then((ok) => {
   // finished with; this is the line the operator acts on.
   bootStatus.seal();
   hasVR = ok;
+  // A headset's own browser: the pointer is a laser, so the card grows and
+  // the keyboard legend goes.
+  boot.classList.toggle('headset', ok);
   if (ok) {
     btnVR.disabled = false;
     // A headset opened this page in its own browser. Without a code yet the
@@ -2019,6 +2048,19 @@ function enterSpectate() {
   desktop.enabled = true;
   enterHall(false);
   hud.toast('관전 모드', 'info', 'SPECTATOR · 헤드셋 시점을 이 화면에');
+  // Hear the operator without asking this screen for a microphone. A page
+  // that opened itself (the spectate link, the auto-switch) has had no
+  // gesture yet, so the audio graph is asleep until somebody touches it.
+  voice.listen();
+  if (voice.listener.context?.state === 'suspended') {
+    hud.toast('소리를 들으려면 화면을 한 번 클릭하세요', 'info', 'AUDIO · CLICK ONCE');
+    const wake = () => {
+      audio.resume();
+      voice.resume();
+    };
+    addEventListener('pointerdown', wake, { once: true });
+    addEventListener('keydown', wake, { once: true });
+  }
 }
 
 /** Keys that still mean something while the picture belongs to someone else. */

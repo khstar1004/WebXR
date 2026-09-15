@@ -43,7 +43,9 @@ export class Voice {
     engine.camera.add(this.listener);
 
     this.stream = null; // our microphone
-    this.enabled = false; // mic granted and announced
+    this.enabled = false; // mic granted and announced (or listening, below)
+    /** On the air with no microphone: receives every call, sends nothing. */
+    this.listenOnly = false;
     this.muted = false;
     /** @type {Map<string, {pc: RTCPeerConnection, audio: THREE.PositionalAudio|null, el: HTMLAudioElement|null, analyser: AnalyserNode|null, level: number, voice: boolean}>} */
     this.peers = new Map();
@@ -60,7 +62,7 @@ export class Voice {
       .on('welcome', (m) => {
         // Rejoined after a drop: the calls died with the socket. Say we are
         // still on the air and let the pairs re-form.
-        if (m.rejoin && this.enabled) this.party.send({ t: 'voice', on: true });
+        if (m.rejoin && this.enabled) this.party.send({ t: 'voice', on: true, muted: this.muted, listen: this.listenOnly });
       });
   }
 
@@ -69,9 +71,29 @@ export class Voice {
     this.listener.context?.resume?.();
   }
 
+  /**
+   * Hear the room without a microphone. A monitor beside the headset has
+   * nobody at it to speak, but the operator's own commentary is half of the
+   * show -- so it goes on the air muted, with no permission prompt and no
+   * track of its own, and the peers place their calls to it as usual.
+   */
+  listen() {
+    if (this.enabled) return true;
+    if (typeof RTCPeerConnection !== 'function') return false;
+    this.enabled = true;
+    this.listenOnly = true;
+    this.muted = true;
+    this.resume();
+    this.party.send({ t: 'voice', on: true, muted: true, listen: true });
+    for (const [id, p] of this.peers) if (p.voice && !p.pc) this._connect(id);
+    return true;
+  }
+
   /** Ask for the microphone and go on the air. Resolves false if refused. */
   async enable() {
-    if (this.enabled) return true;
+    if (this.enabled && !this.listenOnly) return true;
+    // Listening already: the calls are re-placed with a track this time.
+    if (this.listenOnly) this.disable();
     if (!this.supported) {
       this.toast('이 브라우저는 음성 대화를 지원하지 않습니다', 'warn');
       return false;
@@ -98,11 +120,13 @@ export class Voice {
   disable() {
     if (!this.enabled) return;
     this.enabled = false;
+    const wasListening = this.listenOnly;
+    this.listenOnly = false;
     this.party.send({ t: 'voice', on: false });
     for (const id of [...this.peers.keys()]) this._teardown(id, true);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
-    this.toast('음성 대화 꺼짐', 'info', 'VOICE OFF');
+    if (!wasListening) this.toast('음성 대화 꺼짐', 'info', 'VOICE OFF');
   }
 
   setMuted(on) {
@@ -161,12 +185,13 @@ export class Voice {
   }
 
   _connect(id) {
-    if (!this.enabled || !this.stream) return;
+    if (!this.enabled || (!this.stream && !this.listenOnly)) return;
     const p = this._entry(id);
     if (p.pc) return;
     const pc = new RTCPeerConnection({ iceServers: ICE });
     p.pc = pc;
-    for (const track of this.stream.getAudioTracks()) pc.addTrack(track, this.stream);
+    if (this.stream) for (const track of this.stream.getAudioTracks()) pc.addTrack(track, this.stream);
+    else pc.addTransceiver('audio', { direction: 'recvonly' });
     pc.onicecandidate = (e) => {
       if (e.candidate) this.party.send({ t: 'rtc', to: id, kind: 'ice', candidate: e.candidate.toJSON() });
     };

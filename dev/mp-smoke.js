@@ -270,6 +270,19 @@ export async function run() {
       check('going off the air is announced', !!off);
     }
 
+    /* ---- 9c2. listening without a microphone ---------------------------- */
+    got.length = 0;
+    check('listen-only goes on the air', voice.listen() === true && voice.enabled && voice.listenOnly);
+    const lst = await msg((m) => m.t === 'voice' && m.on && m.listen);
+    check('...announced as muted and listening', !!lst && lst.muted === true);
+    send({ t: 'voice', on: true });
+    check('a peer on the air gets a call', await until(() => !!voice.peers.get(peerId)?.pc, 4000));
+    const trx = voice.peers.get(peerId)?.pc?.getTransceivers?.() || [];
+    check('...that only receives', trx.length > 0 && trx.every((t) => t.direction === 'recvonly'), trx.map((t) => t.direction).join(','));
+    voice.disable();
+    send({ t: 'voice', on: false });
+    await sleep(60);
+
     /* ---- 9d. spectating: the monitor next to the headset ---------------- */
     const spec = A.spectator;
     got.length = 0;
@@ -310,6 +323,9 @@ export async function run() {
     // The monitor's own HUD carries the runner's task: steps, clock, counters.
     const st9 = F.stations[2];
     const taskEl = document.getElementById('task-panel');
+    const played = [];
+    const realPlay = T.audio?.play;
+    if (T.audio) T.audio.play = (n) => played.push(n);
     send({ t: 'task_start', id: st9.spec.id, seed: 777, tier: 0 });
     await until(() => net.remoteTask?.id === st9.spec.id);
     send({
@@ -326,6 +342,8 @@ export async function run() {
     await until(() => !net.remoteTask);
     tick(2);
     check('their result lands on the monitor', A.hud.resultOpen && taskEl.classList.contains('hidden'));
+    check('the run is audible on the monitor', played.includes('step') && played.includes('complete'), played.join(','));
+    if (T.audio) T.audio.play = realPlay;
     A.hud.hideResult();
     st9.setState('idle');
     panel.attachTo(null);
