@@ -110,6 +110,35 @@ export class Hud {
   /** Watching, not working: no reticle, since there is no hand behind it. */
   setSpectator(on) {
     this.el.hud.classList.toggle('spectate', on);
+    if (!on) this.setLowerThird(null);
+  }
+
+  /**
+   * The audience caption. Written only when a field actually changes, since
+   * it is refreshed on a timer and a DOM rewrite every tick is a flicker.
+   * @param {null|{signal:'live'|'stale'|'down', note?:string, name:string, mode?:string, task?:string, step?:string, label?:string, time?:number|null}} s
+   */
+  setLowerThird(s) {
+    const el = this.el.lt || (this.el.lt = document.getElementById('lower-third'));
+    if (!el) return;
+    if (!s) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    if (el.dataset.signal !== s.signal) el.dataset.signal = s.signal;
+    const set = (sel, text) => {
+      const n = el.querySelector(sel);
+      if (n && n.textContent !== text) n.textContent = text;
+    };
+    set('.lt-sig', s.signal === 'live' ? 'LIVE' : s.note || '');
+    set('.lt-name', s.name || '');
+    set('.lt-mode', s.mode || '');
+    set('.lt-task', s.task || '');
+    set('.lt-idx', s.step || '');
+    set('.lt-label', s.label || '');
+    set('.lt-time', s.time == null ? '' : `${s.time.toFixed(1)}s`);
+    el.classList.toggle('no-step', !s.label);
   }
 
   /**

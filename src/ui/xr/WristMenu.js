@@ -35,7 +35,7 @@ const ITEMS = [
 ];
 
 export class WristMenu extends Panel3D {
-  constructor({ logger, store, onPick, canStart = null }) {
+  constructor({ logger, store, onPick, canStart = null, status = null }) {
     super({
       id: 'wrist',
       title: '',
@@ -53,6 +53,8 @@ export class WristMenu extends Panel3D {
     this.store = store;
     this.onPick = onPick;
     this.canStart = canStart;
+    /** Two short lines about the session -- code, who is here, who is watching. */
+    this.status = status;
     this.anchor = 'wrist';
     this.auto = true; // the host opens and closes this by wrist angle
     this.pinned = true;
@@ -119,6 +121,12 @@ export class WristMenu extends Panel3D {
       size: 12, weight: 600, mono: true, color: C.dim,
     });
 
+    // The session, at a glance: the code the other device typed and who is
+    // in the room -- "am I being watched" is part of "am I being recorded".
+    const lines = this.status?.() || [];
+    lines.slice(0, 2).forEach((t, i) => {
+      d.text(t, x + w, cy - 9 + i * 19, { size: 9.5, weight: 700, mono: true, track: 0.6, color: C.faint, align: 'right', max: w - 150 });
+    });
     y += 58;
     d.hline(x, y, w);
     y += 12;

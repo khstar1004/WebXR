@@ -617,6 +617,11 @@ const wristMenu = new WristMenu({
   logger,
   store: annotations,
   canStart: () => !tasks.active && !tasks.mirrored && !!armedStation,
+  status: () => {
+    if (!party.connected) return ['오프라인'];
+    const watchers = [...net.peers.values()].filter((p) => p.mode === 'spectator').length;
+    return [party.code ? `세션 ${party.code}` : `방 ${party.room}`, `동료 ${net.present.length} · 관전 ${watchers}`];
+  },
   onPick: (id) => {
     if (id === 'recenter') return spatial.recenter();
     if (id === 'start') return tryStartNearby();
@@ -651,7 +656,7 @@ spatial.onKeyTargetChange = (target) => {
 };
 
 /** Toggle one of the console windows, parking it if it has never been moved. */
-function openPanel(id, forceOpen = false) {
+function openPanel(id, forceOpen = false, slot = null) {
   const p = spatial.get(id);
   if (!p) return false;
   if (p.visible && !forceOpen) {
@@ -673,7 +678,7 @@ function openPanel(id, forceOpen = false) {
     }
   }
   if (!p.visible) p.open();
-  if (!p.pinned) spatial.place(p, SLOT[id] || { dist: 1.3 });
+  if (!p.pinned) spatial.place(p, slot || SLOT[id] || { dist: 1.3 });
   return true;
 }
 
@@ -714,7 +719,10 @@ tasks.onEpisode = (ep, spec) => {
   if (!ep) return;
   const ann = annotations.attach(ep, spec);
   annotatePanel.setEpisode(ann, { play: true });
-  openPanel('annotate', true);
+  // In a headset the bench opens off to the right: dead ahead it stood
+  // between the operator and the bay they had just finished, and the result
+  // on the signage behind it.
+  openPanel('annotate', true, engine.mode === 'xr' ? { angle: 0.62, dist: 1.35, dy: -0.06 } : null);
   hud.toast('라벨링 대기', 'info', `${ann.segments.length} SEGMENTS PROPOSED`);
   // ...and the lobby humanoid lights up: there is a new run to play back.
   replay?.setIdle(logger.archive.length, true);
@@ -1698,6 +1706,7 @@ engine.add((dt, t) => {
   net.update(dt);
   // ...and the monitor's camera goes wherever the watched head went.
   spectator.update(dt);
+  if (spectator.enabled) updateLowerThird(dt);
 
   // desktop-only manipulation aids
   if (engine.mode !== 'xr') {
@@ -2061,6 +2070,69 @@ function enterSpectate() {
     addEventListener('pointerdown', wake, { once: true });
     addEventListener('keydown', wake, { once: true });
   }
+  // An exhibition monitor must not doze off. The lock lapses with the tab,
+  // so it is taken again whenever the page comes back into view.
+  const lock = async () => {
+    try {
+      wakeLock = await navigator.wakeLock?.request('screen');
+    } catch {
+      /* denied, or not a secure context */
+    }
+  };
+  lock();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && spectator.enabled) lock();
+  });
+  // ...and a cursor parked on the picture is not part of the show.
+  let idleT = null;
+  const park = () => {
+    document.body.classList.remove('cursor-idle');
+    clearTimeout(idleT);
+    idleT = setTimeout(() => document.body.classList.add('cursor-idle'), 3000);
+  };
+  addEventListener('mousemove', park);
+  park();
+}
+let wakeLock = null;
+
+/** The audience caption, refreshed ten times a second while spectating. */
+let ltAcc = 0;
+function updateLowerThird(dt) {
+  ltAcc += dt;
+  if (ltAcc < 0.1) return;
+  ltAcc = 0;
+  const p = spectator.target;
+  const rt = net.remoteTask;
+  const entry = rt ? net._entry(rt.id) : null;
+  let signal = 'live';
+  let note = '';
+  if (!party.connected) {
+    signal = 'down';
+    note = party.denied ? '세션 코드 만료 · 새로고침' : '릴레이 재접속 중';
+  } else if (p) {
+    const age = net.ageOf(p.id);
+    if (age > 1.5) {
+      signal = 'stale';
+      note = `신호 지연 ${age.toFixed(1)}s`;
+    }
+  }
+  const i = rt?.steps ? rt.steps.findIndex((s) => s.state === 'active') : -1;
+  hud.setLowerThird({
+    signal,
+    note,
+    name: p ? p.name : '헤드셋 대기',
+    mode: p ? (p.mode === 'vr' ? 'VR' : 'DESKTOP') : '',
+    task: entry
+      ? entry.spec.title
+      : p
+        ? '임무 대기 · 베이로 이동 중'
+        : party.code
+          ? `헤드셋에서 코드 ${party.code} 입력`
+          : `방 ${party.room}`,
+    step: i >= 0 ? `${i + 1}/${rt.steps.length}` : '',
+    label: i >= 0 ? rt.steps[i].label : '',
+    time: rt ? rt.time + (net._now - (rt.at ?? net._now)) : null,
+  });
 }
 
 /** Keys that still mean something while the picture belongs to someone else. */
@@ -2081,6 +2153,10 @@ function spectateKey(code) {
       break;
     case 'KeyE':
       hud.hideResult();
+      break;
+    case 'KeyF':
+      if (document.fullscreenElement) document.exitFullscreen?.();
+      else document.documentElement.requestFullscreen?.().catch?.(() => {});
       break;
     case 'KeyM':
       audio.muted = !audio.muted;

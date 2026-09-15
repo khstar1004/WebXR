@@ -338,6 +338,18 @@ export async function run() {
     check('spectator HUD shows the runner\'s steps', !taskEl.classList.contains('hidden') && taskEl.textContent.includes('관전 둘째 단계'));
     check('...and the runner\'s frame count', document.querySelector('#hud').textContent.includes('123'));
     check('...and the run in the command strip', document.getElementById('prompt').textContent.includes('관전 둘째 단계'));
+    const lt = document.getElementById('lower-third');
+    pose(hp); // a fresh pose, or the caption rightly reports the signal as quiet
+    await sleep(60);
+    tick(8);
+    check('the audience caption names the runner and the step', !lt.classList.contains('hidden') && lt.textContent.includes('ghost') && lt.textContent.includes('관전 둘째 단계') && lt.dataset.signal === 'live');
+    const seen0 = net.peers.get(peerId).seen;
+    net.peers.get(peerId).seen = net._now - 3;
+    tick(8);
+    check('...and says when the signal goes quiet', lt.dataset.signal === 'stale' && lt.textContent.includes('지연'));
+    net.peers.get(peerId).seen = net._now;
+    tick(8);
+    check('...and recovers', lt.dataset.signal === 'live');
     send({ t: 'task_end', id: st9.spec.id, outcome: 'success', result: { rank: 'B', time: 12.5, errors: 1, frames: 300, best: false } });
     await until(() => !net.remoteTask);
     tick(2);

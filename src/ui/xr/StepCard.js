@@ -82,7 +82,7 @@ export class StepCard {
       kind: 'result',
       title: r.spec.title,
       label: r.best ? '임무 완료 · 신기록' : '임무 완료',
-      hint: `${r.time.toFixed(1)}s · 오류 ${r.errors} · 다시 하려면 START`,
+      hint: `${r.time.toFixed(1)}s · 오류 ${r.errors} · 다시: START · 다음: 손목 메뉴`,
       rank: r.rank,
     };
     this._resultT = 0;

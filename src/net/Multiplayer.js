@@ -315,6 +315,12 @@ export class Multiplayer {
   }
 
   /** Where a peer's head is drawn -- the object a voice hangs off. */
+  /** Seconds since a peer's last pose; Infinity before the first. */
+  ageOf(id) {
+    const p = this.peers.get(id);
+    return p ? this._now - p.seen : Infinity;
+  }
+
   headOf(id) {
     return this.peers.get(id)?.avatar.group || null;
   }
