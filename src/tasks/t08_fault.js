@@ -49,7 +49,7 @@ export default {
     for (let i = 0; i < 4; i++) {
       const c = P.lineCard(i, i === FAULT);
       root.add(c);
-      const g = world.addGrabbable(c, { tag: 'card' + i, label: `회선카드 LC-0${i + 1}` });
+      const g = world.addGrabbable(c, { tag: 'card' + i, label: `회선카드 LC-0${i + 1}`, mass: 0.4 });
       g.faulty = i === FAULT;
       g.slotIndex = i;
       g.gravity = false;
@@ -65,12 +65,17 @@ export default {
     spare.position.set(-1.62, cy + 0.09, 0.42);
     spare.rotation.y = 0.5;
     root.add(spare);
-    const gSpare = world.addGrabbable(spare, { tag: 'card_spare', label: '예비 회선카드' });
+    const gSpare = world.addGrabbable(spare, { tag: 'card_spare', label: '예비 회선카드', mass: 0.4 });
 
     const meter = P.testMeter();
     meter.position.set(-1.0, cy, 1.16);
     root.add(meter);
-    const gMeter = world.addGrabbable(meter, { tag: 'test_meter2', label: '회선 시험기' });
+    const gMeter = world.addGrabbable(meter, {
+      tag: 'test_meter2',
+      label: '회선 시험기',
+      mass: 0.5,
+      grip: { euler: [-0.55, 0, 0], pos: [0, -0.02, -0.06] },
+    });
 
     // ---- fault bin ------------------------------------------------------
     const bin = P.bin(0x8a3a3a, '고장품 반납', 'FAULTY RETURN');
@@ -101,6 +106,8 @@ export default {
         label: 'rack_slot' + i,
         lock: true,
         primitive: 'insert',
+        // card-edge guides: it has to go in flat
+        alignTol: 0.5,
       }),
     );
 

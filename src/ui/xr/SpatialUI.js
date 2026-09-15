@@ -98,6 +98,11 @@ export class SpatialUI {
   /* registry                                                            */
   /* ------------------------------------------------------------------ */
 
+  /** Paint every window at this fraction of its design resolution. */
+  setPixelScale(s) {
+    for (const p of this.panels) p.setPixelScale?.(s);
+  }
+
   add(panel) {
     panel.host = this;
     this.panels.push(panel);
@@ -248,7 +253,8 @@ export class SpatialUI {
     let anyHit = false;
 
     for (const hand of this.hands.active) {
-      if (!hand.active) continue;
+      // A peer's hand must not press our windows: their console is theirs.
+      if (!hand.active || hand.kind === 'remote') continue;
       const ptr = this._pointer(hand);
       const hit = this._probe(hand, ptr);
 

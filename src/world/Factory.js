@@ -1,8 +1,19 @@
 import * as THREE from 'three';
-import { LAYOUT, PALETTE } from '../config.js';
+import { LAYOUT, PALETTE, BRAND } from '../config.js';
 import { mat, glow, M, makeLabel } from './materials.js';
 import { concreteDetail } from './textures.js';
+import { surfacesReady } from './pbr.js';
+import { dressStation } from './dressing.js';
 import { box, cyl, sph, anchor, crate, shelfUnit, lockerBank, stool } from './props.js';
+
+// Where the key light sits relative to its target while it follows the
+// operator, and the screen axes of the shadow camera that offset implies. The
+// direction is fixed, so the basis is computed once; `followShadow` needs it
+// to move the shadow box in whole texels.
+const SHADOW_OFFSET = new THREE.Vector3(7, 15, 6);
+const _shadowDir = SHADOW_OFFSET.clone().negate().normalize();
+const _shadowR = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), _shadowDir).normalize();
+const _shadowU = new THREE.Vector3().crossVectors(_shadowDir, _shadowR).normalize();
 
 /* ---------------------------------------------------------------- */
 /* floor texture                                                     */
@@ -332,6 +343,16 @@ export class Station {
     lbl.position.set(0, 0.972, 0.13);
     lbl.rotation.x = -Math.PI / 2 + 0.3;
     ped.add(lbl);
+    // REPLAY: a smaller button on the face of the post, under the head, that
+    // brings the humanoid to this bay's work point and plays the last run
+    // back at the bench. Front-mounted so it pushes into the post; START
+    // keeps the top, where the hand lands first.
+    this.replayBtn = cyl(0.03, 0.03, mat(0x1f5d8a, 0.5, 0.2), 0, 0.8, 0.05);
+    this.replayBtn.rotation.x = Math.PI / 2;
+    ped.add(this.replayBtn);
+    const rlbl = makeLabel('REPLAY', { width: 0.11, height: 0.03, color: '#31c8ff', px: 100 });
+    rlbl.position.set(0, 0.745, 0.052);
+    ped.add(rlbl);
     ped.position.set(x, 0, z);
     ped.rotation.y = ry;
     this.group.add(ped);
@@ -369,6 +390,8 @@ export class Factory {
     this.root = new THREE.Group();
     this.root.name = 'factory';
     scene.add(this.root);
+    // Which texel cell the shadow box last snapped to; see `followShadow`.
+    this._shadowCell = new THREE.Vector2(NaN, NaN);
 
     if (this.site) {
       // No hub: the lab has a wall board at the head of the aisle instead, and
@@ -395,20 +418,26 @@ export class Factory {
   buildShell() {
     const { hallW: W, hallD: D, hallH: H } = LAYOUT;
 
-    const concrete = concreteDetail();
-    concrete.normalMap.repeat.set(9, 7);
-    concrete.roughnessMap.repeat.set(9, 7);
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(W, D),
-      new THREE.MeshStandardMaterial({
+    // A photographed hangar slab when the surface library is in; the painted
+    // canvas otherwise. The slab is lighter than the old canvas on purpose --
+    // the moody blue-black floor was hiding the fact that it was a flat colour.
+    let floorMat;
+    if (surfacesReady()) {
+      floorMat = mat(0x5e6062, 0.93, 0.02, { detail: 'concrete' });
+    } else {
+      const concrete = concreteDetail();
+      concrete.normalMap.repeat.set(9, 7);
+      concrete.roughnessMap.repeat.set(9, 7);
+      floorMat = new THREE.MeshStandardMaterial({
         map: floorTexture(),
         normalMap: concrete.normalMap,
         roughnessMap: concrete.roughnessMap,
         normalScale: new THREE.Vector2(0.8, 0.8),
         roughness: 0.95,
         metalness: 0.02,
-      }),
-    );
+      });
+    }
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.root.add(floor);
@@ -625,7 +654,7 @@ export class Factory {
         width: 1.08,
         height: 1.15,
         color: '#e6edf4',
-        sub: 'MISSION BOARD',
+        sub: `${BRAND.short} · MISSION BOARD`,
         accent: '#39d98a',
         bg: '#0d1319',
         px: 340,
@@ -639,11 +668,11 @@ export class Factory {
     }
 
     // hanging banner overhead
-    const banner = makeLabel('PHYSICAL AI  ·  DATA FACTORY', {
+    const banner = makeLabel(BRAND.name, {
       width: 7.5,
       height: 0.95,
       color: '#31c8ff',
-      sub: 'YOUR HANDS BECOME ROBOT TRAINING DATA',
+      sub: `${BRAND.en}  ·  ${BRAND.taglineEn}`,
       bg: '#0a0f14',
       accent: '#31c8ff',
       px: 300,
@@ -760,6 +789,7 @@ export class Factory {
         });
         this.root.add(st.group);
         this.stations.push(st);
+        dressStation(st);
         st.setState('idle');
       });
       return;
@@ -780,16 +810,48 @@ export class Factory {
       const st = new Station(spec, slots[i % slots.length]);
       this.root.add(st.group);
       this.stations.push(st);
+      dressStation(st);
       st.setState('idle');
     });
   }
 
-  /** Keep the shadow volume centred on wherever the operator is standing. */
+  /**
+   * Keep the shadow volume centred on wherever the operator is standing.
+   *
+   * Snapped to the shadow map's own texel grid, not placed at the head. On a
+   * monitor the head only moves when the operator walks, so a shadow box that
+   * tracks it exactly is fine. In a headset the head never holds still -- it
+   * sways a few millimetres every frame just standing there -- and dragging
+   * the box along with it slid the texel grid under every shadow edge by a
+   * fraction of a texel each frame. The edges crawled and shimmered, which is
+   * the kind of thing a first-time visitor cannot name but does notice. So the
+   * box is only ever moved in whole texels along the light's own axes, where a
+   * texel is exactly the projection of one map pixel: the grid never lands
+   * anywhere it was not before, and the shadows hold still until the operator
+   * actually walks a texel.
+   */
   followShadow(pos) {
     const k = this.keyLight;
     if (!k) return;
-    k.target.position.set(pos.x, 0, pos.z);
-    k.position.set(pos.x + 7, 15, pos.z + 6);
+    const cam = k.shadow.camera;
+    const texel = (cam.right - cam.left) / k.shadow.mapSize.x;
+    // Project the wanted target onto the light's screen axes, round, and take
+    // the difference back into world space.
+    const r = pos.x * _shadowR.x + pos.z * _shadowR.z;
+    const u = pos.x * _shadowU.x + pos.z * _shadowU.z;
+    const ri = Math.round(r / texel);
+    const ui = Math.round(u / texel);
+    // Same cell as last frame: nothing to do, and no matrix to rebuild. This is
+    // the common case in a headset -- it is the sway.
+    if (ri === this._shadowCell.x && ui === this._shadowCell.y) return;
+    this._shadowCell.set(ri, ui);
+    const dr = ri * texel - r;
+    const du = ui * texel - u;
+    const tx = pos.x + dr * _shadowR.x + du * _shadowU.x;
+    const ty = dr * _shadowR.y + du * _shadowU.y;
+    const tz = pos.z + dr * _shadowR.z + du * _shadowU.z;
+    k.target.position.set(tx, ty, tz);
+    k.position.set(tx + SHADOW_OFFSET.x, ty + SHADOW_OFFSET.y, tz + SHADOW_OFFSET.z);
     k.target.updateMatrixWorld();
   }
 

@@ -17,6 +17,8 @@ import BAYS from './pangyo.bays.json';
 
 export const PANGYO = {
   id: 'pangyo',
+  name: '판교 데이터 수집 FAB',
+  en: 'PANGYO DATA COLLECTION FAB',
   // Baked by `npm run bake:site`. The source stays out of the repo so the bake
   // can be re-run with different budgets.
   url: '/site/pangyo.opt.glb',
@@ -61,6 +63,13 @@ export const PANGYO = {
    * totals on your way in and on your way past.
    */
   board: BAYS.board,
+  /**
+   * Where the replay humanoid stands: at the mouth of the corridor under the
+   * board, a step clear of the wall, facing the spawn. First thing you meet on
+   * the way in, and on the aisle every leg of the walk comes back along. The
+   * heading is derived from the spawn at boot, not stored.
+   */
+  replay: { x: -4.1, z: -1.35 },
 };
 
 export class Site {
@@ -72,14 +81,17 @@ export class Site {
     this.hidden = [];
   }
 
-  static async load(engine, spec = PANGYO) {
+  // `onProgress` is optional and forwarded straight to the loader: the baked
+  // site is ~12 MB, which is a long silence on a headset coming in over a
+  // relay, and the boot card has nothing else to report during it.
+  static async load(engine, spec = PANGYO, onProgress) {
     const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
       import('three/addons/loaders/GLTFLoader.js'),
       import('three/addons/libs/meshopt_decoder.module.js'),
     ]);
     // The baked asset requires EXT_meshopt_compression.
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-    const gltf = await loader.loadAsync(spec.url);
+    const gltf = await loader.loadAsync(spec.url, onProgress);
     const root = gltf.scene;
     root.name = 'site_' + spec.id;
     root.scale.setScalar(spec.scale);

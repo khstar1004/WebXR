@@ -79,10 +79,20 @@ for (const line of lines) {
 }
 console.log(`read ${episodes.length} episodes from ${src}`);
 
+// Episodes the collector graded X are not demonstrations (too short, no
+// hands, or the skeleton gone for most of it). The exporter already leaves
+// them out; a file made with `includeRejected` still carries the grade, and
+// they are dropped here too unless `--all` says otherwise.
+const ALL = process.argv.includes('--all');
+const graded = episodes.filter((e) => ALL || e.meta.quality?.grade !== 'X');
+if (graded.length !== episodes.length) {
+  console.log(`skipping ${episodes.length - graded.length} episode(s) graded X (pass --all to keep them)`);
+}
+
 /* ---- 2. work out the feature widths --------------------------------- */
 
-const withRobot = episodes.filter((e) => e.frames.some((f) => f.r));
-const skipped = episodes.length - withRobot.length;
+const withRobot = graded.filter((e) => e.frames.some((f) => f.r));
+const skipped = graded.length - withRobot.length;
 if (!withRobot.length) {
   console.error(
     'none of these episodes carry a robot joint block (`r`).\n' +
@@ -278,6 +288,12 @@ for (const ep of withRobot) {
     // the episode header and then dropping it at conversion would have been
     // the same as never drawing it.
     augment: ep.meta.augment ?? null,
+    // The collector's own grade and what it flagged, so a training recipe can
+    // weight or filter without re-deriving it from the frames.
+    quality: ep.meta.quality?.grade ?? null,
+    quality_score: ep.meta.quality?.score ?? null,
+    quality_flags: ep.meta.quality?.flags ?? [],
+    violations: ep.meta.violations?.length ?? 0,
   });
   epIndex++;
 }

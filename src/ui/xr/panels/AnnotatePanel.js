@@ -74,7 +74,8 @@ export class AnnotatePanel extends Panel3D {
     // headset, so it is redrawn at about the rate an eye can follow.
     if (!this.capture?.replay || this.capture.replayPaused) return;
     this._acc = (this._acc || 0) + dt;
-    if (this._acc < 1 / 15) return;
+    // ...and slower still in a headset, where each repaint is also an upload.
+    if (this._acc < (this.host?.engine?.mode === 'xr' ? 1 / 8 : 1 / 15)) return;
     this._acc = 0;
     this.markDirty();
   }
@@ -344,12 +345,18 @@ export class AnnotatePanel extends Panel3D {
     d.hline(x, y, w);
     y += 22;
     d.caption('자동 품질 판정 · QC', x, y);
-    d.chip(null, x + 230, y - 17, q.trainable ? '학습 가능' : '재검 필요', {
-      on: true,
-      color: q.trainable ? C.ok : C.warn,
-      size: 16,
-      h: 32,
-    });
+    d.chip(
+      null,
+      x + 230,
+      y - 17,
+      (q.trainable ? '학습 가능' : q.grade === 'X' ? '제외 · X' : '재검 필요') + (q.grade ? ` · ${q.grade} ${q.score}` : ''),
+      {
+        on: true,
+        color: q.trainable ? C.ok : q.grade === 'X' ? C.bad : C.warn,
+        size: 16,
+        h: 32,
+      },
+    );
     y += 26;
 
     const colW = (w - 60) / 2;

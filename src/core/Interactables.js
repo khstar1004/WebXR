@@ -7,6 +7,7 @@ const _q = new THREE.Quaternion();
 const _m = new THREE.Matrix4();
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
+const FRICTION = 6.5; // m/s^2 taken off a sliding object once it is on a surface
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -74,9 +75,30 @@ export class Grabbable {
     this.restOffset = Math.max(0.01, object.position.y - box.min.y);
     this.radius = Math.max(size.x, size.y, size.z) * 0.5;
 
+    // Kilograms. Not simulated as force -- there is no physics engine here --
+    // but it is what makes a battery pack feel like a battery pack: a heavy
+    // object follows the hand with a lag, throws short, and lands without a
+    // bounce, and the number goes into the episode so the policy that learns
+    // from it knows the lag was the object's and not the operator's.
+    this.mass = opts.mass ?? 0.6;
+    // An authored hold for tools: where the handle sits in the palm and which
+    // way the head points, so a wrench grabbed from across the bench arrives
+    // held like a wrench rather than in whatever attitude it lay in.
+    this.grip = opts.grip
+      ? {
+          pos: new THREE.Vector3().fromArray(opts.grip.pos || [0, 0, 0]),
+          quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(...(opts.grip.euler || [0, 0, 0]))),
+        }
+      : null;
+
     this._grabOffsetPos = new THREE.Vector3();
     this._grabOffsetQuat = new THREE.Quaternion();
     this._vy = 0;
+    this._vel = new THREE.Vector3(); // horizontal carry-over after a release
+    this._grounded = false;
+    this._settle = null; // rotation easing onto the surface after a landing
+    this._alignedZone = null;
+    this._misT = -1e9;
     this._tween = null;
     this._travel = 0;
 
@@ -106,6 +128,10 @@ export class Grabbable {
     this.enabled = true;
     this._tween = null;
     this._vy = 0;
+    this._vel.set(0, 0, 0);
+    this._grounded = false;
+    this._settle = null;
+    this._alignedZone = null;
     this._travel = 0;
     this._justLeft = null;
     if (this.homeParent && this.object.parent !== this.homeParent) {
@@ -155,6 +181,14 @@ export class SnapZone {
     this.contents = [];
     this.enabled = true;
     this.opts = opts;
+    // Radians the object may be off the socket's attitude and still seat.
+    // Null seats at any attitude, which is right for a bin and wrong for a
+    // battery bay: a pack offered upside down does not go in, and a policy
+    // that never had to turn it never learns the `align` half of `insert`.
+    // `keyed: true` counts rotation about the insertion axis as well, for
+    // connectors with a key.
+    this.alignTol = opts.alignTol ?? null;
+    this._mis = false;
 
     if (opts.showGhost !== false) {
       const r = Math.max(0.06, this.radius * 0.85);
@@ -413,16 +447,26 @@ export class InteractionWorld {
     this._tips = [];
     this._events = {};
     this.hoverInfo = null;
+    /**
+     * Multiplayer hook. Called for every event this machine *originated* --
+     * never for one it is replaying from a peer, which is what `applyingRemote`
+     * marks -- with the object the event is about, so the sender can name it
+     * by registry index rather than by a label that might not be unique.
+     * @type {((evt: string, payload: object, ref: any) => void) | null}
+     */
+    this.onLocalEvent = null;
+    this.applyingRemote = false;
   }
 
   on(evt, fn) {
     (this._events[evt] ||= []).push(fn);
     return this;
   }
-  emit(evt, payload) {
+  emit(evt, payload, ref = null) {
     // Log first, dispatch second. A listener may end the episode (the final
     // button press completes the task), and anything logged after that is lost.
     this.logger?.event(evt, payload);
+    if (!this.applyingRemote) this.onLocalEvent?.(evt, payload, ref);
     (this._events[evt] || []).forEach((f) => f(payload));
   }
 
@@ -478,10 +522,13 @@ export class InteractionWorld {
   update(dt) {
     this._now = (this._now || 0) + dt;
     const hands = this.hands.active;
-    this._tips = hands.filter((h) => h.active).map((h) => h.tip);
+    // Peers' hands are in `hands` so that tasks can see them holding things,
+    // but nothing below acts for them: their owner grabs, pokes and turns on
+    // their own machine and the result arrives as an event.
+    this._tips = hands.filter((h) => h.active && h.kind !== 'remote').map((h) => h.tip);
 
     for (const h of hands) {
-      if (!h.active) continue;
+      if (!h.active || h.kind === 'remote') continue;
       this._handHover(h);
       if (h.kind === 'desktop') {
         if (h.pressStart) this._desktopClick(h);
@@ -490,11 +537,27 @@ export class InteractionWorld {
         if (h.grabEnd && h.held) this._release(h);
       }
       if (h.grabEnd && h.knob) {
-        this.emit('knob_release', { id: h.knob.label });
+        this.emit('knob_release', { id: h.knob.label, hand: h.id }, h.knob);
         h.knob.highlight(null);
         h.knob = null;
       }
       if (h.knob && h.grab) this._turnKnob(h, dt);
+    }
+
+    // A hand that has gone away -- controller put down, battery out, tracking
+    // lost behind the back -- is no longer in `active`, so the loop above never
+    // sees its `grabEnd`. Whatever it held stayed held: the tool hung in the
+    // air where the hand vanished and nothing could take it, because a
+    // grabbable only accepts a grab when free. Drop it the way a real hand
+    // going limp would.
+    for (const h of this.hands.xrHands || []) {
+      if (h.active || h.kind === 'remote') continue;
+      if (h.held) this._release(h);
+      if (h.knob) {
+        this.emit('knob_release', { id: h.knob.label, hand: h.id }, h.knob);
+        h.knob.highlight(null);
+        h.knob = null;
+      }
     }
 
     for (const g of this.grabbables) this._updateGrabbable(g, dt);
@@ -538,7 +601,7 @@ export class InteractionWorld {
         const d = obj.getWorldPosition(_v).distanceTo(h.position);
         if (d <= TUNING.handGrabRadius + extra && d < bestD) {
           bestD = d;
-          best = { item, type };
+          best = { item, type, direct: true };
         }
       };
       for (const g of this.grabbables) {
@@ -582,7 +645,7 @@ export class InteractionWorld {
     const hit = this._pick(h);
 
     if (hit?.type === 'button') {
-      if (hit.item.press()) this.emit('press', { id: hit.item.label, primitive: P.PRESS });
+      if (hit.item.press()) this.emit('press', { id: hit.item.label, primitive: P.PRESS }, hit.item);
       return;
     }
     if (hit?.type === 'latch') {
@@ -591,13 +654,13 @@ export class InteractionWorld {
           id: hit.item.label,
           state: hit.item.open ? 'open' : 'closed',
           primitive: P.LATCH,
-        });
+        }, hit.item);
       }
       return;
     }
     if (hit?.type === 'knob') {
       // Turning is done with the wheel; a click just reports what it is.
-      this.emit('knob_grab', { id: hit.item.label, hand: h.id });
+      this.emit('knob_grab', { id: hit.item.label, hand: h.id }, hit.item);
       return;
     }
     if (h.held) {
@@ -626,7 +689,7 @@ export class InteractionWorld {
         // Without this the zone re-captures the item on the very next frame and
         // nothing can ever be taken back out of a socket, tray or bin.
         g._justLeft = z;
-        this.emit('extract', { object: g.tag, zone: z.label, primitive: P.EXTRACT });
+        this.emit('extract', { object: g.tag, zone: z.label, primitive: P.EXTRACT }, { g, z });
       }
       // Grabbables always live in world space while free -- keeps the gravity
       // settle and the home pose in one consistent frame.
@@ -636,10 +699,26 @@ export class InteractionWorld {
       g._grabOffsetQuat.copy(_q).multiply(g.object.getWorldQuaternion(new THREE.Quaternion()));
       if (h.kind === 'desktop') {
         g._grabOffsetPos.set(0, 0, 0);
-      } else {
+      } else if (hit.direct) {
+        // Touched: hold it exactly where the fingers closed on it.
         g.object.getWorldPosition(_v).sub(h.position).applyQuaternion(_q);
         g._grabOffsetPos.copy(_v);
+      } else {
+        // Pointed at with the laser and triggered from across the bench. The
+        // relative offset is the whole distance to the object, so keeping it
+        // left the thing "held" two metres out in the air on the end of an
+        // invisible pole. Pull it in instead; the held-object lerp in
+        // `_updateGrabbable` turns that into a short flight into the hand.
+        g._grabOffsetPos.set(0, 0, -0.05);
       }
+      // A tool that was not physically closed on arrives in its working grip.
+      // A direct grab keeps whatever hold the fingers actually took.
+      if (g.grip && (h.kind === 'desktop' || !hit.direct)) {
+        g._grabOffsetQuat.copy(g.grip.quat);
+        if (h.kind !== 'desktop') g._grabOffsetPos.copy(g.grip.pos);
+      }
+      g._settle = null;
+      g._grounded = false;
       g.highlight(0x31c8ff, 0.4);
       g.opts.onGrab?.(g, h);
       this.emit('grasp', {
@@ -647,8 +726,9 @@ export class InteractionWorld {
         label: g.label,
         hand: h.id,
         primitive: P.GRASP,
+        mass: g.mass,
         pos: g.position.toArray().map(r3),
-      });
+      }, g);
       return;
     }
 
@@ -658,7 +738,7 @@ export class InteractionWorld {
       k.held = h;
       k.highlight(0x31c8ff, 0.5);
       k._lastHandAngle = this._handAngleAround(k, h);
-      this.emit('knob_grab', { id: k.label, hand: h.id });
+      this.emit('knob_grab', { id: k.label, hand: h.id }, k);
       return;
     }
 
@@ -668,11 +748,20 @@ export class InteractionWorld {
           id: hit.item.label,
           state: hit.item.open ? 'open' : 'closed',
           primitive: P.LATCH,
-        });
+        }, hit.item);
       }
       return;
     }
 
+    // A button under the laser. Poking is still the intended way to press one,
+    // but the ray hover already lights the cap green, and a visitor who sees a
+    // highlighted button at the end of their laser pulls the trigger -- and
+    // then, when nothing happens, decides the exhibit is broken. Direct touch
+    // never reaches here (buttons are only ever ray-picked), so this cannot
+    // double-fire with `_pokeCheck`.
+    if (hit.type === 'button') {
+      if (hit.item.press()) this.emit('press', { id: hit.item.label, primitive: P.PRESS }, hit.item);
+    }
   }
 
   _release(h) {
@@ -681,15 +770,28 @@ export class InteractionWorld {
     g.held = null;
     g.highlight(null);
     g.opts.onRelease?.(g, h);
+    // Toss velocity feeds the settle. Set before the event so a peer replaying
+    // the release gets the same throw. The crosshair hand swings with the
+    // view, so on a monitor only the drop is real; in a headset the throw is
+    // the operator's own, scaled down by what the object weighs.
+    if (h.kind === 'desktop') {
+      g._vel.set(0, 0, 0);
+      g._vy = Math.max(-6, Math.min(3, h.velocity.y * 0.4));
+    } else {
+      const s = Math.min(1, 3.5 / (1 + g.mass));
+      g._vel.copy(h.velocity).multiplyScalar(0.85 * s);
+      if (g._vel.length() > 4.5) g._vel.setLength(4.5);
+      g._vy = Math.max(-6, Math.min(3.5, g._vel.y));
+      g._vel.y = 0;
+    }
+    g._grounded = false;
     this.emit('release', {
       object: g.tag,
       hand: h.id,
       primitive: P.RELEASE,
       travel: r3(g._travel),
       pos: g.position.toArray().map(r3),
-    });
-    // Toss velocity feeds the gravity settle.
-    g._vy = Math.max(-6, Math.min(3, h.velocity.y * 0.4));
+    }, g);
   }
 
   /* ---- per-object motion ---------------------------------------- */
@@ -716,7 +818,9 @@ export class InteractionWorld {
       const h = g.held;
       _v.copy(g._grabOffsetPos).applyQuaternion(h.quaternion).add(h.position);
       _q.copy(h.quaternion).multiply(g._grabOffsetQuat);
-      const k = 1 - Math.exp(-22 * dt);
+      // The heavier it is, the further it trails the hand: 0.3 kg is on the
+      // fingertips, a 6 kg battery pack comes along a beat behind them.
+      const k = 1 - Math.exp((-22 / (1 + g.mass * 0.35)) * dt);
       const before = _v2.copy(o.position);
       o.position.lerp(_v, k);
       o.quaternion.slerp(_q, k);
@@ -726,9 +830,21 @@ export class InteractionWorld {
 
     if (g.lockedIn || g.frozen || !g.gravity) return;
 
-    // Cheap settle: fall straight down onto the nearest registered surface.
+    // Free: fall, and carry whatever sideways speed the release left it with,
+    // scrubbed off by friction once it is on something.
     g._vy -= 9.8 * dt;
     o.position.y += g._vy * dt;
+    if (g._vel.lengthSq() > 1e-6) {
+      o.position.x += g._vel.x * dt;
+      o.position.z += g._vel.z * dt;
+      if (g._grounded) {
+        const sp = g._vel.length();
+        const dec = FRICTION * dt;
+        if (sp <= dec) g._vel.set(0, 0, 0);
+        else g._vel.multiplyScalar((sp - dec) / sp);
+      }
+    }
+    let onSurface = false;
     if (this.colliders.length) {
       _v.copy(o.position);
       _v.y += 1.2;
@@ -739,11 +855,50 @@ export class InteractionWorld {
         const restY = hits[0].point.y + g.restOffset;
         if (o.position.y <= restY) {
           o.position.y = restY;
-          g._vy = 0;
+          // A light object dropped from height skips once; a heavy one, or a
+          // gentle set-down, just stops.
+          if (g._vy < -1.8 && g.mass < 2.5) {
+            g._vy = -g._vy * 0.28;
+          } else {
+            g._vy = 0;
+            onSurface = true;
+          }
         }
       }
     }
+    if (onSurface && !g._grounded) {
+      g._grounded = true;
+      this._startSettle(g);
+    } else if (!onSurface) {
+      g._grounded = false;
+    }
+    if (g._settle) {
+      const s = g._settle;
+      s.t += dt;
+      const k = Math.min(1, s.t / s.dur);
+      o.quaternion.slerpQuaternions(s.from, s.to, 1 - (1 - k) * (1 - k));
+      if (k >= 1) g._settle = null;
+    }
     if (o.position.y < -2) g.reset(); // fell off the world
+  }
+
+  /**
+   * Ease a landed object onto its base. Whatever attitude it fell in, it ends
+   * up resting the way it was authored to rest, turned to the heading it
+   * landed at -- which is what a box, a pack or a tool actually does on a
+   * bench, minus the clatter.
+   */
+  _startSettle(g) {
+    const o = g.object;
+    _v.set(0, 0, 1).applyQuaternion(o.quaternion).setY(0);
+    _v2.set(0, 0, 1).applyQuaternion(g.homeQuat).setY(0);
+    const to = new THREE.Quaternion().copy(g.homeQuat);
+    if (_v.lengthSq() > 1e-4 && _v2.lengthSq() > 1e-4) {
+      const yaw = Math.atan2(_v.x, _v.z) - Math.atan2(_v2.x, _v2.z);
+      to.premultiply(_q.setFromAxisAngle(UP, yaw));
+    }
+    if (o.quaternion.angleTo(to) < 0.02) return;
+    g._settle = { from: o.quaternion.clone(), to, t: 0, dur: 0.22 };
   }
 
   /* ---- knob turning --------------------------------------------- */
@@ -782,7 +937,7 @@ export class InteractionWorld {
       angle: r3(k.angle),
       norm: r3(k.normalized),
       primitive: P.KNOB_TURN,
-    });
+    }, k);
   }
 
   _turnKnob(h, dt) {
@@ -809,8 +964,11 @@ export class InteractionWorld {
   /* ---- snapping -------------------------------------------------- */
 
   _snapCheck() {
+    for (const z of this.zones) z._mis = false;
     for (const g of this.grabbables) {
-      if (!g.held || g.lockedIn || g._tween) continue;
+      // A peer's object snaps when *their* machine says so, or two clients
+      // decide differently about a socket a centimetre apart.
+      if (!g.held || g.held.kind === 'remote' || g.lockedIn || g._tween) continue;
       const gp = g.object.getWorldPosition(_v).clone();
       // Nearest accepting zone wins, not the first one registered. Sockets on
       // a patch panel sit closer together than the snap radius, so registry
@@ -818,6 +976,7 @@ export class InteractionWorld {
       let bestZ = null;
       let bestSlot = null;
       let bestD = Infinity;
+      let nearAligned = null;
       for (const z of this.zones) {
         if (!z.accepting(g.tag)) continue;
         const slot = z.slotPose(z.contents.length);
@@ -827,13 +986,54 @@ export class InteractionWorld {
           if (d > z.radius * 1.8) g._justLeft = null;
           continue;
         }
+        if (z.alignTol !== null && d < z.radius * 2.2) {
+          const mis = this._misalign(g, slot, z);
+          if (mis > z.alignTol) {
+            // Offered wrong way up. Show it on the ring, and record the
+            // attempt -- a misaligned approach is exactly the segment the
+            // `align` primitive is meant to teach.
+            z._mis = true;
+            if (d <= z.radius && this._now - g._misT > 2) {
+              g._misT = this._now;
+              this.emit('misalign', {
+                object: g.tag,
+                zone: z.label,
+                angle: r3(mis),
+                primitive: P.ALIGN,
+              }, { g, z });
+            }
+            continue;
+          }
+          nearAligned = z;
+        }
         if (d > z.radius || d >= bestD) continue;
         bestD = d;
         bestZ = z;
         bestSlot = slot;
       }
+      // Aligned on the approach: say so once per approach, before the insert.
+      if (nearAligned && g._alignedZone !== nearAligned) {
+        g._alignedZone = nearAligned;
+        this.emit('align', { object: g.tag, zone: nearAligned.label, primitive: P.ALIGN }, { g, z: nearAligned });
+      } else if (!nearAligned) {
+        g._alignedZone = null;
+      }
       if (bestZ) this._doSnap(g, bestZ, bestSlot);
     }
+  }
+
+  /** Radians between the object's attitude and the socket's. */
+  _misalign(g, slot, z) {
+    g.object.getWorldQuaternion(_q);
+    if (z.opts.keyed) {
+      const d = Math.min(1, Math.abs(_q.dot(slot.quat)));
+      return 2 * Math.acos(d);
+    }
+    // After a snap the object's frame *is* the slot's frame, so "its up
+    // matches the socket's up" is the same question for every prop.
+    _v.set(0, 1, 0).applyQuaternion(_q);
+    _v2.set(0, 1, 0).applyQuaternion(slot.quat);
+    return Math.acos(THREE.MathUtils.clamp(_v.dot(_v2), -1, 1));
   }
 
   _doSnap(g, z, slot) {
@@ -865,7 +1065,7 @@ export class InteractionWorld {
       zone: z.label,
       primitive: z.opts.primitive || P.INSERT,
       slot: z.contents.length - 1,
-    });
+    }, { g, z, slot: z.contents.length - 1 });
     z.opts.onSnap?.(g, z);
   }
 
@@ -883,7 +1083,10 @@ export class InteractionWorld {
     const m = z.ghost.material;
     m.opacity += (want - m.opacity) * 0.16;
     z.ghost.visible = m.opacity > 0.02;
-    const s = 1 + (want > 0.6 ? Math.sin(performance.now() * 0.006) * 0.07 : 0);
+    // Amber while the offered object is the wrong way up, the usual cyan
+    // once it would seat.
+    m.color.setHex(z._mis ? 0xffb02e : 0x31c8ff);
+    const s = 1 + (want > 0.6 ? Math.sin(performance.now() * (z._mis ? 0.014 : 0.006)) * 0.07 : 0);
     z.ghost.scale.setScalar(s);
   }
 
@@ -896,7 +1099,7 @@ export class InteractionWorld {
       const p = b.object.getWorldPosition(_v);
       for (const t of this._tips) {
         if (t.distanceTo(p) < b.radius) {
-          if (b.press()) this.emit('press', { id: b.label, primitive: P.PRESS });
+          if (b.press()) this.emit('press', { id: b.label, primitive: P.PRESS }, b);
           break;
         }
       }
@@ -908,7 +1111,7 @@ export class InteractionWorld {
         if (t.distanceTo(p) < l.radius && !l._cool) {
           l._cool = 0.6;
           if (l.toggle()) {
-            this.emit('latch', { id: l.label, state: l.open ? 'open' : 'closed', primitive: P.LATCH });
+            this.emit('latch', { id: l.label, state: l.open ? 'open' : 'closed', primitive: P.LATCH }, l);
           }
           break;
         }

@@ -4,6 +4,8 @@ import { addBench, placard, shuffle } from './helpers.js';
 import { makeLabel, glow, M, mat } from '../world/materials.js';
 
 const ALL = ['bandage', 'tourniquet', 'saline', 'gauze', 'splint', 'syringe'];
+// kg -- a saline bag is the one thing in the kit with any weight to it
+const MED_MASS = { bandage: 0.08, tourniquet: 0.1, saline: 0.55, gauze: 0.05, splint: 0.3, syringe: 0.04 };
 
 /**
  * TASK 02 -- CASUALTY KIT RESUPPLY
@@ -42,6 +44,7 @@ export default {
       items[kind] = world.addGrabbable(m, {
         tag: 'med_' + kind,
         label: m.userData.spec.label,
+        mass: MED_MASS[kind] ?? 0.2,
       });
     });
 
@@ -49,7 +52,7 @@ export default {
     const kit = P.medCase();
     kit.position.set(0.62, y, 0.3);
     root.add(kit);
-    const gKit = world.addGrabbable(kit, { tag: 'medcase', label: '구급낭' });
+    const gKit = world.addGrabbable(kit, { tag: 'medcase', label: '구급낭', mass: 2.4 });
 
     // One zone with four slots, not four zones: sibling sockets this close
     // would otherwise compete for the same item and strand it.

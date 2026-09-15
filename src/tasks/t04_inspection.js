@@ -3,6 +3,8 @@ import * as P from '../world/props.js';
 import { addBench, placard, shuffle } from './helpers.js';
 
 const KINDS = ['helmet', 'magazine', 'canteen', 'nvg', 'ifak', 'flashlight'];
+// kg, loaded: a full canteen and a ballistic helmet are the heavy ones
+const GEAR_MASS = { helmet: 1.4, magazine: 0.5, canteen: 1.1, nvg: 0.6, ifak: 0.45, flashlight: 0.25 };
 // Only the count that a fresh bay starts with; which items actually carry the
 // marker is drawn per run in arm(), and so is how many.
 const DEFECTIVE = [1, 3, 4];
@@ -47,6 +49,7 @@ export default {
       const g = world.addGrabbable(m, {
         tag: 'gear_' + kind,
         label: m.userData.spec.label,
+        mass: GEAR_MASS[kind] ?? 0.4,
       });
       g.defective = defective;
       gear.push(g);
@@ -174,6 +177,9 @@ export default {
           label: '사용가능 / 정비필요 통으로 분류',
           hint: '결함 표식이 있는 품목은 우측 붉은 통으로',
           need: 6,
+          // Inspect-then-bin, item by item, is a perfectly good way to work
+          // this bench; a bin decision made early is banked, not penalised.
+          anyOrder: true,
           on: (e, d) => e === 'classify' && d.correct,
         },
       ],

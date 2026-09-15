@@ -17,7 +17,9 @@ import { registerModel } from './props.js';
  * knob and lamp the procedural one does, and the task code does not change.
  */
 
-const MANIFEST_URL = 'models/manifest.json';
+// Absolute: the smoke pages are served from /dev/, and a relative path from
+// there found no manifest and silently built the procedural hall.
+const MANIFEST_URL = '/models/manifest.json';
 
 export async function preloadModels() {
   let manifest;
@@ -41,7 +43,7 @@ export async function preloadModels() {
   const results = await Promise.all(
     entries.map(async ([id, file]) => {
       try {
-        const gltf = await loader.loadAsync(`models/${file}`);
+        const gltf = await loader.loadAsync(`/models/${file}`);
         const root = gltf.scene;
         root.traverse((o) => {
           if (o.isMesh) o.castShadow = o.receiveShadow = true;

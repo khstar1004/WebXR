@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PALETTE } from '../config.js';
 import { paintDetail, metalDetail, wallDetail, fabricDetail, concreteDetail } from './textures.js';
+import { surfacesReady, pickSurface, applyTriplanar } from './pbr.js';
 
 const DETAIL = {
   paint: paintDetail,
@@ -8,6 +9,23 @@ const DETAIL = {
   wall: wallDetail,
   fabric: fabricDetail,
   concrete: concreteDetail,
+};
+
+/**
+ * How much relief each captured surface gets. A photographed normal map at
+ * full strength turns enamel into hammered tin; paint and plastic want a
+ * hint, cloth and concrete the real thing.
+ */
+const RELIEF = {
+  paint: 0.55,
+  olive: 0.7,
+  steel: 0.6,
+  plate: 0.65,
+  rubber: 0.8,
+  plastic: 0.5,
+  fabric: 0.9,
+  concrete: 1.0,
+  wall: 1.0,
 };
 
 /**
@@ -27,7 +45,7 @@ const cache = new Map();
 export function mat(color, rough = 0.75, metal = 0.05, extra = {}) {
   const key = `${color}|${rough}|${metal}|${JSON.stringify(extra)}`;
   if (cache.has(key)) return cache.get(key);
-  const { detail, ...rest } = extra;
+  const { detail, tiles = 1, ...rest } = extra;
   const m = new THREE.MeshStandardMaterial({
     color,
     roughness: rough,
@@ -35,6 +53,18 @@ export function mat(color, rough = 0.75, metal = 0.05, extra = {}) {
     emissive: 0x000000,
     ...rest,
   });
+
+  // A captured surface when the library has loaded, the synthetic grain when
+  // it has not. Either way no call site knows which it got.
+  if (surfacesReady() && !rest.map && detail !== false) {
+    const id = pickSurface(rough, metal, color, detail);
+    if (id && applyTriplanar(m, id, tiles)) {
+      const k = RELIEF[id] ?? 0.7;
+      m.normalScale.set(k, k);
+      cache.set(key, m);
+      return m;
+    }
+  }
 
   const d = detailFor(rough, metal, detail);
   if (d && !rest.map) {
@@ -77,7 +107,7 @@ export const M = {
     return mat(PALETTE.oliveDark, 0.88, 0.04);
   },
   get rubber() {
-    return mat(PALETTE.rubber, 0.95, 0.0);
+    return mat(PALETTE.rubber, 0.95, 0.0, { detail: 'rubber' });
   },
   get tan() {
     return mat(PALETTE.tan, 0.85, 0.02);

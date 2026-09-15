@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { TUNING } from '../config.js';
+import { TUNING, BRAND } from '../config.js';
+import { scoreEpisode, gradeHistogram } from './Quality.js';
 
 const r4 = (n) => Math.round(n * 10000) / 10000;
 const poseArr = (p, q) => [r4(p.x), r4(p.y), r4(p.z), r4(q.x), r4(q.y), r4(q.z), r4(q.w)];
@@ -41,6 +42,7 @@ export class ActionLogger {
 
     this._p = new THREE.Vector3();
     this._q = new THREE.Quaternion();
+    this._f = new THREE.Vector3();
     this._jointBuf = [];
     /** Optional Unitree G1: see `setOperator`. */
     this.operator = null;
@@ -74,6 +76,8 @@ export class ActionLogger {
       // second: the names and limits never change within a run.
       left: spec(op.armL),
       right: spec(op.armR),
+      // The waist, when the model has one: yaw, roll, pitch. See `qW`.
+      waist: (op.waist || []).map((j) => ({ name: j.name, limit: [r4(j.lo), r4(j.hi)] })),
     };
   }
 
@@ -100,9 +104,24 @@ export class ActionLogger {
       arm.palm.getWorldPosition(this._p);
       return [r4(this._p.x), r4(this._p.y), r4(this._p.z)];
     };
+    // Where the robot's own frame was: position and heading of its root, in
+    // the world. The joint angles are relative to this, so anything that wants
+    // to put the recorded motion back into the world -- or, the other way
+    // round, take the recorded objects into the robot's frame to play the
+    // episode back on a machine standing somewhere else -- needs it. Four
+    // numbers; the root never pitches or rolls.
+    const base = (root) => {
+      root.getWorldPosition(this._p);
+      root.getWorldQuaternion(this._q);
+      this._f.set(0, 0, -1).applyQuaternion(this._q);
+      return [r4(this._p.x), r4(this._p.y), r4(this._p.z), r4(Math.atan2(-this._f.x, -this._f.z))];
+    };
     return {
       qL: q(op.armL),
       qR: q(op.armR),
+      // Waist yaw / roll / pitch: the lean the arm reached from.
+      qW: (op.waist || []).map((j) => r4(j.angle)),
+      b: base(op.root),
       // The grip scalar each hand is being driven with. The finger chain is
       // 30-odd joints but they all move together, so one number per hand is the
       // whole signal. Read back off a finger rather than stored on the way in,
@@ -175,12 +194,21 @@ export class ActionLogger {
       started: new Date().toISOString(),
       hz: TUNING.logHz,
       mode: this.engine.mode,
+      // Where the demonstration was collected. One facility today, but a
+      // dataset that cannot say which floor it came from cannot be merged
+      // with the next one.
+      facility: BRAND.id,
+      facility_name: BRAND.en,
       seed: variant.seed ?? null,
       tier: variant.tier ?? 0,
       // The scene augmentation this run was asked to perform. Recorded because
       // a condition nobody wrote down is not diversity -- see tasks/Augment.js.
       augment: variant.augment ?? null,
       augmentEn: variant.augmentEn ?? null,
+      // Who else was in the room. A run with a second pair of hands in it is
+      // a different kind of demonstration from a solo one, and the header is
+      // where that has to be said; the frames carry the hands themselves.
+      party: variant.party ?? null,
       // `action_space`, not `robot`: the annotation layer writes a decorative
       // `robot: 'AR-07'` into the same object on export and was silently
       // clobbering this, which produced a dataset with zero usable frames.
@@ -211,8 +239,12 @@ export class ActionLogger {
       frames: this.frames,
       events: this.events,
     };
+    // Graded now, from these frames, before anything else sees the episode:
+    // the header the converter reads and the card the operator reads agree.
+    ep.quality = scoreEpisode(ep);
     this.archive.push(ep);
     this.totals.episodes++;
+    this.totals.quality = gradeHistogram(this.archive);
     this.totals.perTask[ep.task] = (this.totals.perTask[ep.task] || 0) + 1;
     this._send({ t: 'end', ts: r4(this.t), result, ...extra });
     return ep;
@@ -318,9 +350,46 @@ export class ActionLogger {
    * segments -- which is what turns the export from a motion log into a
    * supervised sample.
    */
-  toJSONL() {
-    const lines = [];
-    for (const ep of this.archive) {
+  /**
+   * The session as one JSONL stream: a `dataset` line first, describing what
+   * follows, then per episode a `meta` line, an `ann` line when it was
+   * labelled, and the frames and events interleaved on the shared timeline.
+   *
+   * Episodes graded X are left out unless `includeRejected` is set: they are
+   * not demonstrations, and a file that mixes them in has to be cleaned by
+   * hand downstream, which is the step this grade exists to remove.
+   */
+  toJSONL({ includeRejected = false } = {}) {
+    const chosen = this.archive.filter((ep) => includeRejected || ep.quality?.grade !== 'X');
+    const excluded = this.archive.length - chosen.length;
+    const byTask = {};
+    const byPrimitive = {};
+    let frames = 0;
+    let seconds = 0;
+    for (const ep of chosen) {
+      byTask[ep.task] = (byTask[ep.task] || 0) + 1;
+      frames += ep.frames.length;
+      seconds += ep.duration || 0;
+      for (const s of this.annotate?.(ep.id)?.segments || []) {
+        byPrimitive[s.primitive] = (byPrimitive[s.primitive] || 0) + 1;
+      }
+    }
+    const lines = [
+      JSON.stringify({
+        t: 'dataset',
+        schema: 3,
+        exported: new Date().toISOString(),
+        episodes: chosen.length,
+        excluded,
+        frames,
+        seconds: Math.round(seconds * 10) / 10,
+        hz: TUNING.logHz,
+        byTask,
+        byPrimitive,
+        quality: gradeHistogram(chosen),
+      }),
+    ];
+    for (const ep of chosen) {
       const { frames, events, ...meta } = ep;
       const ann = this.annotate?.(ep.id) || null;
       lines.push(JSON.stringify({ t: 'meta', ...meta, ...(ann ? stripSegments(ann) : {}) }));
@@ -331,12 +400,15 @@ export class ActionLogger {
       const merged = [...frames, ...events].sort((a, b) => a.ts - b.ts);
       for (const m of merged) lines.push(JSON.stringify(m));
     }
+    this.lastExport = { written: chosen.length, excluded };
     return lines.join('\n');
   }
 
-  download() {
+  download(opts = {}) {
     if (!this.archive.length) return false;
-    const blob = new Blob([this.toJSONL()], { type: 'application/x-ndjson' });
+    const text = this.toJSONL(opts);
+    if (!this.lastExport?.written) return false;
+    const blob = new Blob([text], { type: 'application/x-ndjson' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `action-annotation-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.jsonl`;

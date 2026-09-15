@@ -45,6 +45,48 @@ const ASSETS = [
   // room dressing
   { ph: 'korean_fire_extinguisher_01', as: 'fireExtinguisher' },
   { ph: 'potted_plant_01', as: 'plant' },
+
+  // ---- shells the hybrid builders in props.js dress with their own
+  //      interactive parts (bay, knob, bolts, display ...) ----------------
+  { ph: 'vintage_radio_transceiver', as: 'radioShell' },
+  { ph: 'portable_generator', as: 'gensetShell' },
+  { ph: 'retro_multimeter', as: 'meterShell' },
+  { ph: 'circuit_board', as: 'cardBoard' },
+  { ph: 'security_camera_02', as: 'sensorHead' },
+  // issued kit the inspection / loadout bays sort
+  { ph: 'signal_flashlight', as: 'gear_flashlight' },
+  { ph: 'seadogs_compass', as: 'gear_compass' },
+  { ph: 'plastic_thermos', as: 'gear_canteen' },
+  { ph: 'binoculars', as: 'gear_binoculars' },
+  { ph: 'old_gas_mask', as: 'gear_gasmask' },
+  // ---- bay dressing: what actually stands around a maintenance station --
+  { ph: 'metal_jerrycan_green', as: 'jerrycan' },
+  { ph: 'plastic_jerrycan', as: 'jerrycanPlastic' },
+  { ph: 'propane_tank', as: 'propaneTank' },
+  { ph: 'cardboard_box_01', as: 'cardboardBox' },
+  { ph: 'hand_truck', as: 'handTruck' },
+  { ph: 'ladder_sectioned_01', as: 'ladder' },
+  { ph: 'metal_tool_chest', as: 'toolChest' },
+  { ph: 'wooden_military_crate', as: 'woodCrate' },
+  { ph: 'cement_bag', as: 'sandbag' },
+  { ph: 'vintage_crutches_01', as: 'crutches' },
+  { ph: 'wheelchair_01', as: 'wheelchair' },
+  { ph: 'clipboard', as: 'clipboard' },
+  { ph: 'garden_gloves_01', as: 'gloves' },
+  { ph: 'rubber_boots', as: 'boots' },
+  { ph: 'caged_hanging_light', as: 'cagedLight' },
+  { ph: 'old_tyre', as: 'tyre' },
+  { ph: 'pliers', as: 'pliers' },
+  { ph: 'combination_wrench', as: 'spanner' },
+  { ph: 'power_box_01', as: 'powerBox' },
+  { ph: 'oil_tin', as: 'oilTin' },
+  { ph: 'lubricant_spray', as: 'spray' },
+  { ph: 'industrial_pastic_container', as: 'plasticTub' },
+  { ph: 'medical_tape', as: 'medTape' },
+  { ph: 'worn_metal_rack', as: 'metalRack' },
+  { ph: 'old_military_compressor', as: 'compressor' },
+  { ph: 'portable_welding_cart', as: 'weldingCart' },
+  { ph: 'WetFloorSign_01', as: 'floorSign' },
 ];
 
 const res = (() => {
@@ -71,7 +113,22 @@ const credits = [];
 const manifest = {};
 let totalBytes = 0;
 
+const FORCE = process.argv.includes('--force');
+
 for (const { ph, as } of ASSETS) {
+  // Already baked into public/models by bake-props: keep the manifest entry
+  // and skip the download, unless asked to refresh.
+  if (!FORCE && existsSync(path.join(PUB, `${ph}.glb`))) {
+    manifest[as] = `${ph}.glb`;
+    const info = await getJSON(`${API}/info/${ph}`).catch(() => ({}));
+    credits.push(
+      `- **${info.name || ph}** (\`${as}\`) — Poly Haven, CC0` +
+        (info.authors ? ` — ${Object.keys(info.authors).join(', ')}` : '') +
+        `\n  https://polyhaven.com/a/${ph}`,
+    );
+    console.log(`  ${ph} -> ${as}  (baked, skipped)`);
+    continue;
+  }
   try {
     const [files, info] = await Promise.all([
       getJSON(`${API}/files/${ph}`),

@@ -14,6 +14,8 @@ export class DesktopControls {
     this.keys = new Set();
     this.mouseDown = false;
     this.locked = false;
+    /** Metres added to the standing eye height; negative brings the view down. */
+    this.eyeOffset = 0;
 
     this.yaw = 0;
     this.pitch = 0;
@@ -167,7 +169,10 @@ export class DesktopControls {
     // there. Tracked even while unlocked so the pose does not snap on lock.
     const wantCrouch = this.keys.has('ControlLeft') || this.keys.has('ControlRight') ? 1 : 0;
     this.crouch += (wantCrouch - this.crouch) * Math.min(1, dt * 9);
-    const eye = THREE.MathUtils.lerp(TUNING.eyeHeight, TUNING.crouchEyeHeight, this.crouch);
+    // `eyeOffset` is the operator's own adjustment: the hall is built for a
+    // 1.62 m eye, and someone who finds that too tall to work a bench from
+    // can bring it down (see `setEyeOffset` in main.js).
+    const eye = THREE.MathUtils.lerp(TUNING.eyeHeight, TUNING.crouchEyeHeight, this.crouch) + (this.eyeOffset || 0);
 
     // Head bob: decays to zero when standing, so it costs nothing visually
     // when you are working at a bench and reads as walking when you move.

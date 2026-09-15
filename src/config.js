@@ -1,6 +1,24 @@
 // Central tuning + palette. Everything visual/behavioural that you may want to
 // tweak during an exhibition lives here.
 
+/**
+ * Facility identity. The map you collect in is the *Pangyo Data Collection
+ * Fab* -- a captured office floor at Pangyo fitted out as a robot-learning data
+ * fab. Every title card, board, panel stamp and dataset header reads from
+ * here, so renaming the place is a one-line change.
+ */
+export const BRAND = {
+  id: 'pangyo_fab',
+  name: '판교 데이터 수집 FAB',
+  en: 'PANGYO DATA COLLECTION FAB',
+  short: 'PANGYO FAB',
+  code: 'PG-FAB',
+  unit: 'AR-07 / MLOPS',
+  tagline: '당신의 손동작이 로봇 학습 데이터가 됩니다',
+  taglineEn: 'YOUR HANDS BECOME ROBOT TRAINING DATA',
+  location: '경기 성남시 판교 · 캡처 오피스 1F',
+};
+
 export const PALETTE = {
   floor: 0x1b2027,
   floorLine: 0x3d4a56,

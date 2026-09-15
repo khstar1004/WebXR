@@ -90,6 +90,23 @@ export const AUGMENTATIONS = [
     kind: 'light',
     apply: (ctx) => ctx.setExposure?.(1.5),
   },
+  {
+    id: 'gloves',
+    label: '**두꺼운 장갑**을 낀 상태입니다. 더 정확히 맞추십시오',
+    en: 'thick gloves',
+    kind: 'handicap',
+    // Winter or CBRN gloves take the feel out of the fingers; here that is
+    // every socket asking for a closer fit before it will seat.
+    apply: (ctx) => ctx.setSnapAssist?.(0.72),
+  },
+  {
+    id: 'urgent',
+    label: '**교전 임박** — 신속하게 완료하십시오',
+    en: 'time pressure',
+    kind: 'pace',
+    // The par the rank is judged against shortens; the work does not.
+    apply: (ctx) => ctx.setParScale?.(0.75),
+  },
 ];
 
 /**

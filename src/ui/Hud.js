@@ -107,6 +107,11 @@ export class Hud {
     if (!on) this.setCrosshairAt(null);
   }
 
+  /** Watching, not working: no reticle, since there is no hand behind it. */
+  setSpectator(on) {
+    this.el.hud.classList.toggle('spectate', on);
+  }
+
   /**
    * The command strip. Callers pass a single run of markup; it is split on the
    * separators they already use and each piece becomes its own segment, so the
@@ -183,6 +188,9 @@ export class Hud {
       setTimeout(() => d.remove(), 320);
     }, 2100);
     while (this.el.toasts.children.length > 4) this.el.toasts.firstChild.remove();
+    // The headset cannot see any of the above; whoever is drawing the in-world
+    // copy hangs off this.
+    this.onToast?.(msg, kind, sub);
   }
 
   /* ---- data panel --------------------------------------------------- */
@@ -295,10 +303,12 @@ export class Hud {
     el.querySelector('.rs-rank').textContent = r.rank;
     el.querySelector('.rs-name').textContent = `${r.spec.title} · ${r.spec.en}`;
     el.querySelector('h3').textContent = r.best ? '임무 완료 — 신기록' : '임무 완료';
+    const q = r.quality;
     el.querySelector('.rs-stats').innerHTML = `
       <div><b>${r.time.toFixed(1)}s</b><span>TIME</span></div>
       <div><b>${r.errors}</b><span>ERRORS</span></div>
-      <div><b>${r.frames}</b><span>FRAMES</span></div>`;
+      <div><b>${r.frames}</b><span>FRAMES</span></div>
+      ${q ? `<div class="rs-q rs-q-${q.grade}"><b>${q.grade} ${q.score}</b><span>DATA QC</span></div>` : ''}`;
     el.querySelector('.rs-prim').innerHTML = r.primitives.map((p) => `<span>${p}</span>`).join('');
     el.classList.remove('hidden');
   }

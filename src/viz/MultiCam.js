@@ -70,6 +70,11 @@ export class MultiCam {
     this.hide = opts.hide || [];
     this.enabled = false;
     this.rate = opts.rate ?? 1 / 8;
+    // In a headset every extra scene pass lands on a frame that already has
+    // two eyes in it, and at 1/8 s that was a visible hitch nine times a
+    // second. The feeds are a console readout, not the picture the visitor is
+    // standing in; three a second is plenty for them and leaves the frame.
+    this.xrRate = opts.xrRate ?? 1 / 3;
     this._acc = 0;
     this._i = 0;
     this._v = new THREE.Vector3();
@@ -135,7 +140,7 @@ export class MultiCam {
   update(dt) {
     if (!this.enabled) return;
     this._acc += dt;
-    if (this._acc < this.rate) return;
+    if (this._acc < (this.engine.mode === 'xr' ? this.xrRate : this.rate)) return;
     this._acc = 0;
     const feed = this.feeds[this._i % this.feeds.length];
     this._i++;
@@ -156,10 +161,24 @@ export class MultiCam {
     for (const o of hidden) o.visible = false;
     if (feed.kind === 'depth') scene.overrideMaterial = depthMaterial;
 
+    // Put back whatever target was bound, not null. Inside a session three
+    // binds the headset's framebuffer as the current target at the top of
+    // every XR frame, before our loop runs; resetting to null after this pass
+    // sent the main render to the canvas instead, so with the camera window
+    // open the headset lost one frame in every eight -- an 8 Hz flicker that
+    // read as a tracking fault.
+    const prevTarget = r.getRenderTarget();
+    // The main pass has already drawn this frame's shadow map; a second
+    // `render()` would draw it again for a 256-pixel feed. Reuse it. With
+    // shadows on that pass is the biggest single item in the frame, so this
+    // is most of the feed's cost gone.
+    const shadowsWere = r.shadowMap.autoUpdate;
+    r.shadowMap.autoUpdate = false;
     r.setRenderTarget(feed.rt);
     r.clear();
     r.render(scene, feed.cam);
-    r.setRenderTarget(null);
+    r.setRenderTarget(prevTarget);
+    r.shadowMap.autoUpdate = shadowsWere;
 
     scene.overrideMaterial = null;
     for (const o of hidden) o.visible = true;

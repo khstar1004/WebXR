@@ -65,7 +65,12 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 .boot-card h1{margin:0;font-size:42px;line-height:1.05;letter-spacing:.04em;font-weight:800;
   text-shadow:0 2px 0 rgba(0,0,0,.55)}
 .boot-card h1 span{color:var(--acc2)}
-.boot-sub{color:var(--dim);font-size:13.5px;line-height:1.75;margin:16px 0 24px}
+.boot-sub{color:var(--dim);font-size:13.5px;line-height:1.75;margin:16px 0 18px}
+/* facility nameplate: what this place is and where it stands */
+.boot-site{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0 0 20px;padding:10px 12px;
+  border:1px solid var(--line);border-left:3px solid var(--acc2);border-radius:3px;background:rgba(0,0,0,.28);
+  font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--ink)}
+.boot-site .bs-k{color:var(--acc2);letter-spacing:.2em;font-size:9.5px;font-weight:700;align-self:center}
 .boot-brief{font-family:var(--mono);font-size:11px;line-height:1.9;color:var(--dim);
   border-left:3px solid var(--acc2);padding:8px 0 8px 14px;margin:0 0 22px;background:rgba(0,0,0,.28)}
 .boot-brief b{color:var(--sand);font-weight:700}
@@ -78,6 +83,62 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 .mode-btn:hover:not(:disabled){background:rgba(255,176,46,.12);border-color:var(--acc);transform:translateY(-1px)}
 .mode-btn.primary{border-color:rgba(143,212,95,.55);background:rgba(143,212,95,.10)}
 .mode-btn:disabled{opacity:.4;cursor:not-allowed}
+.mode-btn.wide{grid-column:1 / -1;padding:11px 17px}
+.mode-btn.wide b{display:inline;margin:0 10px 0 0}
+/* spectating: the picture is somebody else's, so no reticle */
+#hud.spectate #crosshair{display:none}
+#hud.spectate #rs-retry{display:none}
+/* pairing row: make a session on this side, or type the code from the other */
+.boot-pair{margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:var(--mono);font-size:11px;
+  letter-spacing:.04em;color:var(--dim)}
+.boot-pair>*{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);
+  border-radius:4px;background:rgba(0,0,0,.28)}
+.boot-pair button{font:inherit;color:var(--ink);cursor:pointer;background:rgba(255,255,255,.06);
+  border:1px solid var(--line);border-radius:3px;padding:5px 10px;letter-spacing:.06em}
+.boot-pair button:hover{border-color:var(--acc2);color:var(--acc2)}
+.boot-pair input{width:112px;font:inherit;font-size:15px;letter-spacing:.3em;color:var(--ink);background:rgba(0,0,0,.45);
+  border:1px solid var(--line);border-radius:3px;padding:5px 8px;outline:none;text-align:center}
+.boot-pair input:focus{border-color:var(--acc)}
+.boot-pair .bp-code{font-size:22px;letter-spacing:.32em;color:var(--acc);font-weight:700;text-shadow:0 0 12px rgba(255,176,46,.45)}
+.boot-pair .bp-bad{color:#e8503a}
+.boot-pair .bp-link{color:var(--ink);font-size:13px;letter-spacing:.02em;user-select:all}
+.boot-pair .bp-alt{opacity:.7}
+.boot-pair.pair-want .bp-enter{border-color:var(--acc);box-shadow:0 0 0 1px rgba(255,176,46,.25)}
+#session-code{position:absolute;left:50%;top:var(--gutter,18px);translate:-50% 0;display:flex;align-items:center;gap:10px;
+  padding:6px 12px;border:1px solid var(--line);border-radius:4px;background:rgba(10,15,20,.72);font-family:var(--mono);
+  font-size:11px;letter-spacing:.08em;color:var(--dim);pointer-events:none}
+#session-code b{font-size:16px;letter-spacing:.3em;color:var(--acc)}
+#hud.xr #session-code{display:none}
+/* facility plate, bottom-left, so every capture says where it was taken */
+#site-tag{position:absolute;left:var(--gutter,18px);bottom:var(--gutter,18px);display:flex;align-items:center;gap:10px;
+  padding:7px 12px 7px 10px;border:1px solid var(--line);border-radius:4px;background:rgba(10,15,20,.72);
+  font-family:var(--mono);letter-spacing:.08em;pointer-events:none}
+#site-tag i{width:8px;height:8px;border-radius:50%;background:var(--acc2);box-shadow:0 0 8px var(--acc2);flex:none}
+#site-tag b{font-family:var(--sans,system-ui);font-size:12.5px;font-weight:800;letter-spacing:.02em;color:var(--ink)}
+#site-tag span{font-size:9.5px;color:var(--dim);letter-spacing:.16em}
+#hud.xr #site-tag{display:none}
+/* who else is in the hall */
+.boot-party{margin-top:12px;font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--dim);
+  display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--line);border-radius:3px;
+  background:rgba(0,0,0,.28)}
+.boot-party::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 8px var(--acc);flex:none}
+.boot-party b{color:var(--ink);font-weight:700}
+.boot-party .bp-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.boot-party input[type=text]{width:96px;font:inherit;color:var(--ink);background:rgba(0,0,0,.45);
+  border:1px solid var(--line);border-radius:3px;padding:3px 6px;outline:none}
+.boot-party input[type=text]:focus{border-color:var(--acc)}
+.boot-party button{font:inherit;color:var(--ink);cursor:pointer;background:rgba(255,255,255,.06);
+  border:1px solid var(--line);border-radius:3px;padding:3px 8px}
+.boot-party button:hover{border-color:var(--acc2);color:var(--acc2)}
+.boot-party label{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.boot-party.bp-off::before{background:var(--dim);box-shadow:none}
+/* the other people in the hall, with a button each to go and stand by them */
+.ml-peers{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0 0;
+  font-family:var(--mono);font-size:11px;color:var(--dim)}
+.ml-peers b{color:var(--acc2);letter-spacing:.14em}
+.ml-peers button{font:inherit;color:var(--ink);cursor:pointer;background:rgba(0,0,0,.35);
+  border:1px solid var(--line);border-radius:3px;padding:4px 10px}
+.ml-peers button:hover{border-color:var(--acc);color:var(--acc)}
 .boot-keys{display:flex;flex-wrap:wrap;gap:7px 16px;margin-top:22px;padding-top:16px;border-top:1px solid var(--line);
   font-size:11px;color:var(--dim);font-family:var(--mono)}
 /* handling caveat, where issued equipment carries one */
@@ -363,13 +424,18 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 .rs-card h3{margin:10px 0 2px;font-size:var(--step-2);font-weight:700;letter-spacing:var(--tight)}
 .rs-name{font-family:var(--mono);font-size:11px;letter-spacing:var(--wide);color:var(--dim);
   margin-bottom:20px}
-.rs-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);
+.rs-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:1px;background:var(--line);
   border:1px solid var(--line);border-radius:2px;overflow:hidden;margin-bottom:16px}
 .rs-stats div{background:rgba(0,0,0,.4);padding:11px 6px 9px;display:grid;gap:3px}
 .rs-stats b{font-family:var(--mono);font-size:19px;font-weight:800;color:var(--ink);
   font-variant-numeric:tabular-nums}
 .rs-stats span{font-family:var(--mono);font-size:8.5px;font-weight:700;letter-spacing:var(--wide);
   color:color-mix(in oklab,var(--dim) 75%,transparent)}
+/* the data grade, coloured like the console's QC plate */
+.rs-stats .rs-q-A b{color:var(--acc)}
+.rs-stats .rs-q-B b{color:var(--acc2)}
+.rs-stats .rs-q-C b{color:var(--warn)}
+.rs-stats .rs-q-X b{color:var(--bad)}
 .rs-prim{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin-bottom:20px}
 .rs-prim span{font-family:var(--mono);font-size:9px;padding:3px 7px;border-radius:2px;
   color:var(--sand);background:color-mix(in oklab,var(--sand) 12%,transparent);
@@ -387,6 +453,7 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 /* ---------- narrow / short screens ---------- */
 @media (max-width:820px){
   .boot-modes{grid-template-columns:1fr}
+  .boot-pair{grid-template-columns:1fr}
   #data-panel{width:196px}
   #task-panel{width:min(322px,calc(100vw - 232px))}
   #prompt{max-width:calc(100vw - 32px);overflow-x:auto;bottom:52px}

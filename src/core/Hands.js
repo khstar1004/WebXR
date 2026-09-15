@@ -27,6 +27,11 @@ export class Hand {
     this.quaternion = new THREE.Quaternion();
     this.tip = new THREE.Vector3();
     this.ray = null;
+    // The one `{origin, dir}` this hand ever publishes as `ray`. Building a
+    // fresh pair every frame for every hand was ~350 short-lived vectors a
+    // second in a headset, and the collector paying for them is the same
+    // thread that has to hand two eyes in before the deadline.
+    this._rayStore = { origin: new THREE.Vector3(), dir: new THREE.Vector3() };
     this.grab = false;
     this.grabStart = false;
     this.grabEnd = false;
@@ -55,6 +60,7 @@ const _q2 = new THREE.Quaternion();
 const _v3 = new THREE.Vector3();
 const _v4 = new THREE.Vector3();
 const _v5 = new THREE.Vector3();
+const _UP = new THREE.Vector3(0, 1, 0);
 // Controllers are held at a tilt relative to the palm.
 const XR_GRIP_TILT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.5, 0, 0));
 
@@ -180,8 +186,40 @@ export class HandSystem {
       this.xrHands.push(hand);
     }
 
+    // ---- other people's hands -------------------------------------------
+    // Hands that belong to a peer in the room, driven by the network rather
+    // than a device (see net/Multiplayer.js). They are real `Hand`s and they
+    // appear in `active`, so a task asking "is anyone holding the wrench" gets
+    // the true answer -- but they are `kind === 'remote'`, and the interaction
+    // world never grabs, pokes or hovers on their behalf: their owner already
+    // did that and sent the result.
+    /** @type {Hand[]} */
+    this.remoteHands = [];
+
     this._v = new THREE.Vector3();
     this._q = new THREE.Quaternion();
+  }
+
+  /** Register a network-driven hand. Returns it. */
+  addRemoteHand(id) {
+    const h = new Hand(id, 'remote');
+    h.active = false;
+    this.remoteHands.push(h);
+    return h;
+  }
+
+  removeRemoteHand(h) {
+    const i = this.remoteHands.indexOf(h);
+    if (i >= 0) this.remoteHands.splice(i, 1);
+    if (h.held) {
+      h.held.held = null;
+      h.held = null;
+    }
+    if (h.model) {
+      h.model.setVisible(false);
+      h.model.root.removeFromParent();
+      h.model.forearm?.removeFromParent();
+    }
   }
 
   /** Short controller rumble; silently does nothing on hand tracking. */
@@ -192,8 +230,18 @@ export class HandSystem {
     if (act?.pulse) act.pulse(strength, ms);
   }
 
-  /** Hands that are live this frame. */
+  /** Hands that are live this frame -- ours first, then the room's. */
   get active() {
+    const local = this.engine.mode === 'xr'
+      ? this.xrHands.filter((h) => h.active)
+      : [this.desktopHand];
+    if (!this.remoteHands.length) return local;
+    for (const h of this.remoteHands) if (h.active) local.push(h);
+    return local;
+  }
+
+  /** Only the hands this machine is driving. */
+  get local() {
     return this.engine.mode === 'xr'
       ? this.xrHands.filter((h) => h.active)
       : [this.desktopHand];
@@ -232,12 +280,23 @@ export class HandSystem {
     const cam = this.engine.camera;
     h.active = true;
     this._holder.getWorldPosition(h.position);
-    this._holder.getWorldQuaternion(h.quaternion);
+    // The hold frame turns with the view but stays level. It used to be the
+    // camera's full attitude, so looking down at a bin tipped whatever you
+    // were carrying forty degrees with it -- a box does not do that in a
+    // hand, and no socket with an attitude tolerance could ever be met that
+    // way. Yaw only: the object is carried the way it was picked up.
+    cam.getWorldQuaternion(this._q);
+    _v3.set(0, 0, -1).applyQuaternion(this._q);
+    _v3.y = 0;
+    if (_v3.lengthSq() > 1e-6) {
+      h.quaternion.setFromAxisAngle(_UP, Math.atan2(-_v3.x, -_v3.z));
+    }
     h.tip.copy(h.position);
 
-    const origin = cam.getWorldPosition(new THREE.Vector3());
-    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.getWorldQuaternion(this._q));
-    h.ray = { origin, dir };
+    const ray = h._rayStore;
+    cam.getWorldPosition(ray.origin);
+    ray.dir.set(0, 0, -1).applyQuaternion(cam.getWorldQuaternion(this._q));
+    h.ray = ray;
 
     // Desktop grabbing is a toggle driven by InteractionWorld, not a held
     // button: you need to keep a tool in hand while operating something else
@@ -335,9 +394,10 @@ export class HandSystem {
           .set(0, 0, -0.05)
           .applyQuaternion(hand.quaternion)
           .add(hand.position);
-        const o = ctrl.getWorldPosition(new THREE.Vector3());
-        const d = new THREE.Vector3(0, 0, -1).applyQuaternion(ctrl.getWorldQuaternion(this._q));
-        hand.ray = { origin: o, dir: d };
+        const ray = hand._rayStore;
+        ctrl.getWorldPosition(ray.origin);
+        ray.dir.set(0, 0, -1).applyQuaternion(ctrl.getWorldQuaternion(this._q));
+        hand.ray = ray;
         hand.grab = !!(hand._trigger || hand._squeeze);
         rayLine.visible = !hand.held;
 

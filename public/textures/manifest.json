@@ -1,0 +1,47 @@
+{
+  "paint": {
+    "dir": "paint",
+    "size": 2,
+    "slug": "painted_metal_shutter"
+  },
+  "olive": {
+    "dir": "olive",
+    "size": 1,
+    "slug": "green_metal_rust"
+  },
+  "steel": {
+    "dir": "steel",
+    "size": 2,
+    "slug": "metal_plate_02"
+  },
+  "plate": {
+    "dir": "plate",
+    "size": 2.5,
+    "slug": "blue_metal_plate"
+  },
+  "rubber": {
+    "dir": "rubber",
+    "size": 0.6,
+    "slug": "rubberized_track"
+  },
+  "plastic": {
+    "dir": "plastic",
+    "size": 0.8,
+    "slug": "polystyrene"
+  },
+  "fabric": {
+    "dir": "fabric",
+    "size": 0.254,
+    "slug": "denim_fabric_06"
+  },
+  "concrete": {
+    "dir": "concrete",
+    "size": 2,
+    "slug": "hangar_concrete_floor"
+  },
+  "wall": {
+    "dir": "wall",
+    "size": 2.7,
+    "slug": "corrugated_iron_02"
+  }
+}

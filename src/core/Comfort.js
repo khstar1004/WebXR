@@ -21,6 +21,9 @@ import * as THREE from 'three';
 
 const OPEN = 1.6;   // aperture scale when standing still (offscreen)
 const CLOSED = 0.62;
+// Tighter still when the head is inside a wall: the room is not meant to be
+// seen from in there, and the tunnel is what says "step back".
+const BLOCKED = 0.4;
 
 export class Comfort {
   /**
@@ -31,6 +34,7 @@ export class Comfort {
     this.engine = engine;
     this.strength = THREE.MathUtils.clamp(strength, 0, 1);
     this.moving = false;
+    this.blocked = false;
     this._k = OPEN;
 
     // A ring: transparent in the middle, opaque at the rim, faded across a band
@@ -76,6 +80,49 @@ export class Comfort {
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
     engine.camera.add(this.mesh);
+
+    // The blink: a plain black sheet over the whole view that a cut -- a
+    // teleport, a snap turn -- can drop and then lift. It goes on at full
+    // strength in the same frame the view jumps and fades over the next few,
+    // so the jump itself is never seen; only the room coming back is. No
+    // lead-in fade, because that would put latency between the stick and the
+    // move, and latency is its own kind of discomfort.
+    this.blinkMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(4, 4),
+      new THREE.MeshBasicMaterial({
+        color: 0x000000,
+        transparent: true,
+        opacity: 0,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    this.blinkMesh.name = 'comfortBlink';
+    this.blinkMesh.position.z = -0.11;
+    this.blinkMesh.renderOrder = 10000;
+    this.blinkMesh.frustumCulled = false;
+    this.blinkMesh.visible = false;
+    engine.camera.add(this.blinkMesh);
+    this._blink = 0; // seconds of fade remaining
+    this._blinkLen = 0;
+  }
+
+  /**
+   * Black out now and fade back in over `seconds`. Cheap enough to fire on
+   * every snap turn; long enough on a teleport to cover the room re-settling.
+   */
+  blink(seconds = 0.16) {
+    if (this.strength <= 0 || this.engine.mode !== 'xr') return;
+    this._blink = seconds;
+    this._blinkLen = seconds;
+    this.blinkMesh.material.opacity = 1;
+    this.blinkMesh.visible = true;
+  }
+
+  /** Called every frame the head is somewhere it may not stand. */
+  setBlocked(on) {
+    this.blocked = on;
   }
 
   /** Called by whatever is driving artificial locomotion, every frame it moves. */
@@ -86,7 +133,8 @@ export class Comfort {
   update(dt) {
     // Only artificial locomotion needs this. Walking with your own legs, or
     // moving the mouse on a monitor, produces no conflict to suppress.
-    const want = this.moving && this.engine.mode === 'xr' ? CLOSED : OPEN;
+    const xr = this.engine.mode === 'xr';
+    const want = xr && this.blocked ? BLOCKED : xr && this.moving ? CLOSED : OPEN;
     // Asymmetric: close briskly so the aperture is already narrow by the time
     // the view has built up speed, open gently so releasing the stick does not
     // flash the periphery back.
@@ -97,10 +145,19 @@ export class Comfort {
     this.mesh.visible = on;
     if (on) {
       this.mesh.scale.setScalar(this._k);
-      const t = (OPEN - this._k) / (OPEN - CLOSED);
+      const t = Math.min(1, (OPEN - this._k) / (OPEN - CLOSED));
       this.mesh.material.uniforms.uOpacity.value = t * this.strength;
     }
     // Consumed: the mover must assert it again next frame.
     this.moving = false;
+    this.blocked = false;
+
+    if (this._blink > 0) {
+      this._blink = Math.max(0, this._blink - dt);
+      const k = this._blinkLen > 0 ? this._blink / this._blinkLen : 0;
+      // Ease-in: stays dark for the first frames, then clears quickly.
+      this.blinkMesh.material.opacity = k * k;
+      this.blinkMesh.visible = this._blink > 0;
+    }
   }
 }

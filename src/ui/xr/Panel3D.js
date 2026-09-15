@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Draw, C, rgba, dtg } from './ui2d.js';
+import { BRAND } from '../../config.js';
 
 /**
  * A floating window in the room.
@@ -100,7 +101,7 @@ export class Panel3D {
     this.bare = !!o.bare;
     // Stamped on the case: what this panel is, and what it is bolted to.
     this.serial = o.serial || `PNL-${this.id.slice(0, 3).toUpperCase()}`;
-    this.callsign = o.callsign || 'AR-07 / MLOPS';
+    this.callsign = o.callsign || `${BRAND.code} / AR-07`;
     this.scale = 1;
     this.height = this.width * this.aspect;
 
@@ -111,6 +112,8 @@ export class Panel3D {
     this.cv.height = H;
     this.g = this.cv.getContext('2d');
     this.d = new Draw(this.g, W, H);
+    /** Physical pixels per logical canvas pixel; see `setPixelScale`. */
+    this.px = 1;
 
     // Content box: everything inside the shadow margin and below the title bar.
     this.x0 = M + (this.bare ? 12 : 22);
@@ -282,6 +285,24 @@ export class Panel3D {
     this.scale = THREE.MathUtils.clamp(s, 0.55, 2.2);
   }
 
+  /**
+   * Paint at a fraction of the design resolution. Everything that draws or
+   * hit-tests keeps working in logical pixels -- the context is scaled under
+   * it -- so this is purely a cost lever: a 0.5 scale is a quarter of the
+   * rasterising and a quarter of the texture upload per repaint, which is
+   * what a headset needs and a monitor does not.
+   */
+  setPixelScale(s) {
+    const px = THREE.MathUtils.clamp(s || 1, 0.25, 1);
+    if (px === this.px) return;
+    this.px = px;
+    this.cv.width = Math.max(64, Math.round(this.W * px));
+    this.cv.height = Math.max(48, Math.round(this.H * px));
+    this.gcv.width = Math.max(32, Math.round(this.cv.width / 4));
+    this.gcv.height = Math.max(24, Math.round(this.cv.height / 4));
+    this.markDirty();
+  }
+
   /** Canvas pixel under a uv hit. */
   uvToPx(uv) {
     return [uv.x * this.W, (1 - uv.y) * this.H];
@@ -330,6 +351,9 @@ export class Panel3D {
   render() {
     this._dirty = false;
     const d = this.d;
+    // Resizing the canvas resets its state, so the scale is re-applied per
+    // repaint rather than once; it is one call.
+    this.g.setTransform(this.px, 0, 0, this.px, 0, 0);
     d.reset();
     d.hover = this.hover;
     d.press = this.pressId;
@@ -443,7 +467,7 @@ export class Panel3D {
     // callsign + date-time group, stamped at the right of the header
     const stampW = 176;
     const sx = this.x1 - stampW - (this.closable ? 46 : 0);
-    d.plate(sx, cy - 20, stampW, 18, this.callsign || 'AR-07 / MLOPS', {
+    d.plate(sx, cy - 20, stampW, 18, this.callsign || `${BRAND.code} / AR-07`, {
       size: 11, color: C.sand, alpha: 0.75,
     });
     d.text(dtg(), sx + stampW / 2, cy + 12, {

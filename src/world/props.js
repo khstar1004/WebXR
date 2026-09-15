@@ -160,6 +160,80 @@ function fromModel(id) {
 }
 
 /* ---------------------------------------------------------------- */
+/* authored shells                                                   */
+/* ---------------------------------------------------------------- */
+
+/**
+ * Scale an authored model to fit inside a box, keeping its proportions. The
+ * model's base stays on y = 0 (fromModel put it there) and its bounds are
+ * refreshed into `userData.bounds`.
+ */
+function fitBox(g, maxW = Infinity, maxH = Infinity, maxD = Infinity) {
+  const b = new THREE.Box3().setFromObject(g);
+  const s = b.getSize(new THREE.Vector3());
+  const k = Math.min(maxW / (s.x || 1e-6), maxH / (s.y || 1e-6), maxD / (s.z || 1e-6));
+  if (!isFinite(k) || k <= 0) return g;
+  g.scale.multiplyScalar(k);
+  g.userData.bounds = new THREE.Box3().setFromObject(g);
+  return g;
+}
+
+/** Bounds of the bulkiest visible mesh in a model: the body, not its loose bits. */
+function bodyBounds(model) {
+  model.updateMatrixWorld(true);
+  let best = null;
+  let bestV = -1;
+  const s = new THREE.Vector3();
+  model.traverse((o) => {
+    if (!o.isMesh || !o.visible) return;
+    const b = new THREE.Box3().setFromObject(o);
+    b.getSize(s);
+    const v = s.x * s.y * s.z;
+    if (v > bestV) {
+      bestV = v;
+      best = b;
+    }
+  });
+  return best;
+}
+
+/**
+ * Which way a library model faces. The hybrid builders below bolt their
+ * interactive parts onto a model's *front* (+Z), and a photogrammetry scan
+ * faces whichever way it was scanned. Yaw applied before the parts are placed.
+ */
+const SHELL_YAW = {
+  radioShell: 0,
+  meterShell: 0,
+  cardBoard: 0,
+  sensorHead: 0,
+};
+
+/**
+ * A photographed object standing in for a plain one, sized to fit.
+ *
+ * Bay dressing and the shells of the hybrid props both come through here:
+ * `null` when the model is not in the manifest, so every caller has a plain
+ * fallback and an asset-free checkout still builds the whole hall.
+ *
+ * @param {string} id  manifest id
+ * @param {number} [maxW] @param {number} [maxH] @param {number} [maxD]  metres
+ */
+export function authored(id, maxW, maxH, maxD) {
+  const m = fromModel(id);
+  if (!m) return null;
+  if (SHELL_YAW[id]) m.rotation.y = SHELL_YAW[id];
+  fitBox(m, maxW, maxH, maxD);
+  m.userData.noDress = false;
+  return m;
+}
+
+/** Whether a shell is available, for builders that size their fixtures to it. */
+export function hasModel(id) {
+  return OVERRIDES.has(id);
+}
+
+/* ---------------------------------------------------------------- */
 /* furniture                                                         */
 /* ---------------------------------------------------------------- */
 
@@ -267,6 +341,8 @@ export function radio() {
   const _m = fromModel('radio');
   if (_m) return _m;
   const g = group('radio');
+  const authoredShell = authored('radioShell', 0.52, 0.3, 0.38);
+  if (authoredShell) return radioOnShell(g, authoredShell);
   const shell = mat(0x2f3a30, 0.82, 0.15);
   const W = 0.15,
     H = 0.3,
@@ -343,15 +419,110 @@ export function radio() {
   return g;
 }
 
+/**
+ * The radio on a photographed housing.
+ *
+ * The scan supplies what no procedural builder can -- dented paint, a worn
+ * handle, real knurling on its own dials. What the task needs from a radio is
+ * a battery bay, an antenna port, a power knob, a CHK button, a link lamp
+ * and a readout, and those are bolted on: a battery dock on the lower front
+ * face, the port and knob on the top deck, the button, lamp and LCD on a
+ * small panel at the right. Every anchor and part keeps the name the
+ * procedural radio publishes, so `t01_radio.js` does not know the difference.
+ */
+function radioOnShell(g, shell) {
+  g.add(shell);
+  // The scan comes with its handset and key laid out beside the set; the
+  // parts go on the set itself, so measure the largest piece, not the lot.
+  const b = bodyBounds(shell) || shell.userData.bounds;
+  const W = b.max.x - b.min.x;
+  const H = b.max.y;
+  const zf = b.max.z; // the face the operator works
+  const zc = (b.min.z + b.max.z) / 2;
+
+  // ---- battery dock, lower left of the front ------------------------
+  const dockX = b.min.x + W * 0.27;
+  const rail = mat(0x1e2420, 0.85, 0.25);
+  const dock = new THREE.Group();
+  dock.name = 'batteryDock';
+  dock.add(box(0.124, 0.146, 0.006, mat(0x14180f, 0.95, 0.05), dockX, 0.083, zf + 0.003));
+  for (const sx of [-1, 1]) dock.add(box(0.008, 0.146, 0.038, rail, dockX + sx * 0.06, 0.083, zf + 0.019));
+  dock.add(box(0.128, 0.008, 0.038, rail, dockX, 0.014, zf + 0.019));
+  for (const sx of [-1, 1]) {
+    dock.add(box(0.013, 0.013, 0.004, mat(0xc9a227, 0.35, 0.9), dockX + sx * 0.03, 0.135, zf + 0.008));
+  }
+  const dockLbl = makeLabel('BATT', { width: 0.05, height: 0.016, color: '#8b9aab', px: 80 });
+  dockLbl.position.set(dockX, 0.166, zf + 0.004);
+  dock.add(dockLbl);
+  g.add(dock);
+  const aBattery = anchor('batteryBay', dockX, 0.018, zf + 0.019);
+
+  // ---- control panel, right of the front ------------------------------
+  const px = b.max.x - W * 0.24;
+  g.add(box(0.11, 0.2, 0.006, mat(0x1a1f22, 0.8, 0.3), px, 0.15, zf + 0.003));
+  const disp = box(0.095, 0.036, 0.004, glow(0x0d2a1c), px, 0.215, zf + 0.008);
+  g.add(disp);
+  const dispText = makeLabel('- - -', { width: 0.095, height: 0.03, color: '#39d98a', px: 128 });
+  dispText.position.set(px, 0.215, zf + 0.011);
+  g.add(dispText);
+
+  const lamp = sph(0.011, glow(0x2a2f36), px + 0.03, 0.163, zf + 0.009);
+  g.add(lamp);
+  g.add(cyl(0.016, 0.004, M.metalDark, px + 0.03, 0.163, zf + 0.006).rotateX(Math.PI / 2));
+  const lampLbl = makeLabel('LINK', { width: 0.04, height: 0.014, color: '#8b9aab', px: 64 });
+  lampLbl.position.set(px + 0.03, 0.14, zf + 0.007);
+  g.add(lampLbl);
+
+  const btn = cyl(0.017, 0.014, mat(0x8a2b2b, 0.5, 0.2), px - 0.025, 0.163, zf + 0.012);
+  btn.rotation.x = Math.PI / 2;
+  g.add(btn);
+  g.add(cyl(0.023, 0.005, M.metalDark, px - 0.025, 0.163, zf + 0.006).rotateX(Math.PI / 2));
+  const btnLbl = makeLabel('CHK', { width: 0.04, height: 0.014, color: '#8b9aab', px: 64 });
+  btnLbl.position.set(px - 0.025, 0.14, zf + 0.007);
+  g.add(btnLbl);
+
+  // ---- antenna port + power knob on the top deck ----------------------
+  const ax = b.min.x + 0.07;
+  g.add(cyl(0.02, 0.006, M.metalDark, ax, H + 0.003, zc));
+  g.add(cyl(0.017, 0.024, M.metal, ax, H + 0.012, zc));
+  g.add(cyl(0.012, 0.006, mat(0xc9a227, 0.3, 0.9), ax, H + 0.026, zc));
+  const aAntenna = anchor('antennaPort', ax, H + 0.012, zc);
+
+  const kx = b.max.x - 0.07;
+  const knob = group('knob');
+  knob.add(cyl(0.025, 0.032, mat(0x22282a, 0.55, 0.5), 0, 0.016, 0));
+  knob.add(box(0.008, 0.034, 0.022, mat(0xdfe7ef, 0.4, 0.2), 0, 0.018, 0.015));
+  knob.add(cyl(0.029, 0.006, M.metalDark, 0, 0.003, 0));
+  knob.position.set(kx, H, zc);
+  g.add(knob);
+  g.add(cyl(0.04, 0.004, mat(0x1a1f22, 0.8, 0.3), kx, H + 0.002, zc));
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 3) * Math.PI * 0.9 - Math.PI * 0.45;
+    g.add(box(0.004, 0.002, 0.008, glow(0x8b9aab), kx + Math.sin(a) * 0.036, H + 0.005, zc + Math.cos(a) * 0.036));
+  }
+  const knobLbl = makeLabel('PWR', { width: 0.04, height: 0.014, color: '#8b9aab', px: 64 });
+  knobLbl.rotation.x = -Math.PI / 2;
+  knobLbl.position.set(kx, H + 0.006, zc + 0.05);
+  g.add(knobLbl);
+
+  g.add(aBattery, aAntenna);
+  g.userData.anchors = { battery: aBattery, antenna: aAntenna };
+  g.userData.parts = { knob, button: btn, lamp, display: dispText, displayPanel: disp };
+  return g;
+}
+
 /** Angled bench cradle that holds a radio at a comfortable working height. */
 export function radioCradle() {
   const _m = fromModel('radioCradle');
   if (_m) return _m;
   const g = group('cradle');
-  g.add(box(0.3, 0.03, 0.24, M.metalDark, 0, 0.015, 0));
-  g.add(box(0.19, 0.12, 0.02, M.metalDark, 0, 0.075, -0.1));
-  for (const sx of [-1, 1]) g.add(box(0.015, 0.09, 0.14, M.metalDark, sx * 0.088, 0.06, -0.02));
-  g.add(box(0.28, 0.012, 0.22, M.rubber, 0, 0.036, 0));
+  // wide enough for whichever housing the radio has
+  const W = hasModel('radioShell') ? 0.42 : 0.3;
+  const D = hasModel('radioShell') ? 0.34 : 0.24;
+  g.add(box(W, 0.03, D, M.metalDark, 0, 0.015, 0));
+  g.add(box(W * 0.63, 0.12, 0.02, M.metalDark, 0, 0.075, -D * 0.42));
+  for (const sx of [-1, 1]) g.add(box(0.015, 0.09, D * 0.58, M.metalDark, sx * (W / 2 - 0.06), 0.06, -0.02));
+  g.add(box(W - 0.02, 0.012, D - 0.02, M.rubber, 0, 0.036, 0));
   return g;
 }
 
@@ -594,12 +765,25 @@ const GEAR = {
 };
 
 export function gearItem(kind, defective = false) {
-  const _m = fromModel('gear_' + kind + (defective ? '_defect' : ''));
-  if (_m) return _m;
   const spec = GEAR[kind] || GEAR.magazine;
+  const _m = fromModel('gear_' + kind + (defective ? '_defect' : ''));
+  if (_m) {
+    // A baked model still has to carry what the inspection bay reads off it --
+    // its spec and a way to flip the fault flag -- or t04 throws on the missing
+    // `userData.spec.label` and takes the whole hall down with it.
+    _m.userData.spec = { ...spec, kind, defective };
+    _m.userData.setDefective = (v) => { _m.userData.spec.defective = !!v; };
+    return _m;
+  }
   const g = group('gear_' + kind);
   const olive = mat(0x4a5240, 0.88, 0.03);
-  switch (kind) {
+  // A photographed item when the library has one; the fault marker and the
+  // spec below are added either way, which is what the inspection bay reads.
+  const shell = authored('gear_' + kind, 0.24, 0.22, 0.24);
+  if (shell) g.add(shell);
+  switch (shell ? '__authored' : kind) {
+    case '__authored':
+      break;
     case 'helmet': {
       const shell = new THREE.Mesh(
         new THREE.SphereGeometry(0.115, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
@@ -750,10 +934,22 @@ export function sensorMast() {
   const g = group('mast');
   g.add(cyl(0.28, 0.05, M.metalDark, 0, 0.025, 0));
   g.add(cyl(0.055, 1.25, mat(0x3a4232, 0.8, 0.3), 0, 0.62, 0));
-  const head = box(0.34, 0.24, 0.22, mat(0x2b3227, 0.82, 0.2), 0, 1.36, 0);
-  g.add(head);
-  g.add(box(0.28, 0.1, 0.01, glow(0x14181b), 0, 1.42, 0.111));
-  for (const sx of [-1, 1]) g.add(cyl(0.035, 0.06, mat(0x14181b, 0.5, 0.5), sx * 0.08, 1.42, 0.13).rotateX(Math.PI / 2));
+  // The sensor head: a photographed camera on its bracket when the library
+  // has one, a plain housing with two lenses otherwise.
+  const cam = authored('sensorHead', 0.34, 0.34, 0.34);
+  if (cam) {
+    // The bracket is at the camera's rear and bottom: it sits on the pole cap
+    // and the housing reaches forward over the patch panel.
+    const hb = cam.userData.bounds;
+    g.add(cyl(0.05, 0.05, M.metalDark, 0, 1.27, 0));
+    cam.position.set(-(hb.min.x + hb.max.x) / 2, 1.295, -hb.min.z - 0.03);
+    g.add(cam);
+  } else {
+    const head = box(0.34, 0.24, 0.22, mat(0x2b3227, 0.82, 0.2), 0, 1.36, 0);
+    g.add(head);
+    g.add(box(0.28, 0.1, 0.01, glow(0x14181b), 0, 1.42, 0.111));
+    for (const sx of [-1, 1]) g.add(cyl(0.035, 0.06, mat(0x14181b, 0.5, 0.5), sx * 0.08, 1.42, 0.13).rotateX(Math.PI / 2));
+  }
 
   // Patch panel with four keyed ports. Spacing has to clear the snap radius or
   // a plug will settle into the socket next door.
@@ -939,7 +1135,19 @@ export function lineCard(index, faulty = false) {
   const _m = fromModel(faulty ? 'lineCard_faulty' : 'lineCard');
   if (_m) return _m;
   const g = group('card' + index);
-  g.add(bbox(0.7, 0.15, 0.3, mat(0x2f3a30, 0.8, 0.2), 0, 0, 0, 0.01));
+  // A real board on a sled when the library has one: tray, side rails and
+  // the front bezel are sheet metal, the electronics are photographed.
+  const board = authored('cardBoard', 0.6, 0.1, 0.26);
+  if (board) {
+    const sled = mat(0x3a4048, 0.6, 0.5);
+    g.add(box(0.7, 0.012, 0.3, sled, 0, -0.069, 0));
+    for (const sx of [-1, 1]) g.add(box(0.016, 0.07, 0.3, sled, sx * 0.342, -0.04, 0));
+    const bb = board.userData.bounds;
+    board.position.set(-(bb.min.x + bb.max.x) / 2, -0.063, -(bb.min.z + bb.max.z) / 2 - 0.02);
+    g.add(board);
+  } else {
+    g.add(bbox(0.7, 0.15, 0.3, mat(0x2f3a30, 0.8, 0.2), 0, 0, 0, 0.01));
+  }
   g.add(box(0.72, 0.13, 0.02, mat(0x22272b, 0.7, 0.35), 0, 0, 0.15));
   for (const sx of [-1, 1]) g.add(box(0.03, 0.09, 0.03, M.metal, sx * 0.31, 0, 0.17));
   // status LEDs -- the faulty card is the one showing red
@@ -980,6 +1188,24 @@ export function testMeter() {
   const _m = fromModel('testMeter');
   if (_m) return _m;
   const g = group('meter');
+  // A photographed bench multimeter with a digital readout fitted to its
+  // face; the readout is the part every task writes to.
+  const shell = authored('meterShell', 0.17, 0.22, 0.17);
+  if (shell) {
+    const b = shell.userData.bounds;
+    shell.position.x = -(b.min.x + b.max.x) / 2;
+    shell.position.z = -(b.min.z + b.max.z) / 2;
+    g.add(shell);
+    const zf = (b.max.z - b.min.z) / 2;
+    const dy = b.max.y * 0.7;
+    g.add(box(0.11, 0.045, 0.006, mat(0x1a1f22, 0.8, 0.3), 0, dy, zf + 0.002));
+    g.add(box(0.1, 0.036, 0.004, glow(0x0d1a10), 0, dy, zf + 0.006));
+    const t = makeLabel('0.00', { width: 0.1, height: 0.035, color: '#39d98a', px: 128 });
+    t.position.set(0, dy, zf + 0.009);
+    g.add(t);
+    g.userData.parts = { display: t };
+    return g;
+  }
   g.add(bbox(0.14, 0.2, 0.05, mat(0xffb547, 0.8, 0.05), 0, 0.1, 0, 0.009));
   g.add(box(0.11, 0.06, 0.008, glow(0x0d1a10), 0, 0.155, 0.027));
   const t = makeLabel('0.00', { width: 0.1, height: 0.035, color: '#39d98a', px: 128 });

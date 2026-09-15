@@ -50,8 +50,10 @@ export default {
     const bayW = ugv.userData.anchors.bay;
     root.add(dead);
 
-    const gFresh = world.addGrabbable(fresh, { tag: 'batt_fresh', label: '충전 배터리' });
-    const gDead = world.addGrabbable(dead, { tag: 'batt_dead', label: '방전 배터리' });
+    // A BB-2590 pack is 1.4 kg; a UGV traction pack is several of those in a
+    // case. Heavy enough that it trails the hand and lands without a bounce.
+    const gFresh = world.addGrabbable(fresh, { tag: 'batt_fresh', label: '충전 배터리', mass: 5.5 });
+    const gDead = world.addGrabbable(dead, { tag: 'batt_dead', label: '방전 배터리', mass: 5.5 });
 
     // ---- recovery bin ---------------------------------------------------
     const recovery = P.bin(0x8a3a3a, '폐배터리 회수', 'RECOVERY');
@@ -79,6 +81,8 @@ export default {
       label: 'ugv_battery_bay',
       lock: true,
       primitive: 'insert',
+      // contacts on the bottom: it seats one way up only
+      alignTol: 0.55,
     });
 
     // power-up button on the rear deck
@@ -162,7 +166,16 @@ export default {
           id: 'power_up',
           label: '기동 점검 버튼 작동',
           hint: '해치 옆 데크의 녹색 기동 버튼을 누르십시오',
-          on: (e, d) => e === 'press' && d.id === 'ugv_power',
+          // Energising with the hatch open is the one thing this procedure
+          // exists to prevent; it is refused and scored as a safety fault.
+          on: (e, d) => {
+            if (e !== 'press' || d.id !== 'ugv_power') return false;
+            if (ctx.refs.latch.open) {
+              ctx.api.fail('해치 개방 상태에서 기동 금지', 'safety');
+              return false;
+            }
+            return true;
+          },
           done: () => setLamp(ctx.refs.parts.status, 0x39d98a, 0.95),
         },
       ],

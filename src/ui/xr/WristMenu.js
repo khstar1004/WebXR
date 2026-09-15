@@ -12,21 +12,36 @@ import { C, rgba } from './ui2d.js';
  * look away and never has to occupy the room.
  */
 
+// Shown only while a run is being recorded: the one thing a headset had no
+// way to do was stop one.
+const ABORT = { id: 'abort', label: '임무 중단', sub: 'ABORT · B 길게', color: C.bad };
+// Shown while standing in a bay with nothing running: the pedestal button is
+// the intended way in, but a menu row is the way that never misses.
+const START = { id: 'start', label: '임무 시작', sub: 'START · 이 베이', color: C.ok };
+
 const ITEMS = [
+  { id: 'next', label: '다음 임무로', sub: 'NEXT BAY', color: C.accent },
   { id: 'capture', label: '수집 통제', sub: 'COLLECT', color: C.accent },
   { id: 'annotate', label: '행동 판독', sub: 'ANNOTATE', color: C.ok },
   { id: 'dataset', label: '데이터셋', sub: 'REGISTRY', color: C.sand },
+  { id: 'replay', label: '동작 재현', sub: 'HUMANOID REPLAY', color: C.accent },
   { id: 'cameras', label: '센서 피드', sub: 'SENSORS', color: C.rust },
+  { id: 'peer', label: '동료에게', sub: 'GO TO PEER', color: C.warn },
+  { id: 'voice', label: '음성 대화', sub: 'VOICE / MUTE', color: C.ok },
+  { id: 'eye_down', label: '시점 낮게', sub: 'EYE −5 CM · X', color: C.sand },
+  { id: 'eye_up', label: '시점 높게', sub: 'EYE +5 CM · Y', color: C.sand },
+  { id: 'turn', label: '회전 방식', sub: 'SMOOTH / SNAP · A', color: C.dim },
   { id: 'recenter', label: '창 정렬', sub: 'RECENTER', color: C.dim },
 ];
 
 export class WristMenu extends Panel3D {
-  constructor({ logger, store, onPick }) {
+  constructor({ logger, store, onPick, canStart = null }) {
     super({
       id: 'wrist',
       title: '',
       width: 0.155,
-      aspect: 1.62,
+      // Twelve rows now; the taller face keeps each one a comfortable target.
+      aspect: 2.6,
       res: 330,
       bare: true,
       closable: false,
@@ -37,6 +52,7 @@ export class WristMenu extends Panel3D {
     this.logger = logger;
     this.store = store;
     this.onPick = onPick;
+    this.canStart = canStart;
     this.anchor = 'wrist';
     this.auto = true; // the host opens and closes this by wrist angle
     this.pinned = true;
@@ -108,8 +124,9 @@ export class WristMenu extends Panel3D {
     y += 12;
 
     /* ---- menu ---------------------------------------------------------- */
-    const h = (this.y1 - y - 2) / ITEMS.length;
-    ITEMS.forEach((it, i) => {
+    const items = rec ? [ABORT, ...ITEMS] : this.canStart?.() ? [START, ...ITEMS] : ITEMS;
+    const h = (this.y1 - y - 2) / items.length;
+    items.forEach((it, i) => {
       const iy = y + i * h;
       const ih = h - 5;
       const hot = d.hit(`m:${it.id}`, x, iy, w, ih);

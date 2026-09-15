@@ -44,16 +44,20 @@ export default {
     ant.rotation.z = -Math.PI / 2;
     root.add(ant);
 
-    const gBattery = world.addGrabbable(battery, { tag: 'radio_battery', label: '무전기 배터리' });
-    const gAnt = world.addGrabbable(ant, { tag: 'radio_antenna', label: '안테나' });
+    const gBattery = world.addGrabbable(battery, { tag: 'radio_battery', label: '무전기 배터리', mass: 0.45 });
+    const gAnt = world.addGrabbable(ant, { tag: 'radio_antenna', label: '안테나', mass: 0.2 });
 
     // ---- fixtures ---------------------------------------------------
+    // Both sockets are keyed in real life: the pack goes in one way, the
+    // whip screws on upright. The attitude tolerance is what makes "align"
+    // a step the operator actually performs rather than a word in the log.
     const zBattery = world.addZone(radio.userData.anchors.battery, {
       accepts: 'radio_battery',
       radius: 0.075,
       label: 'radio_battery_bay',
       lock: true,
       primitive: 'insert',
+      alignTol: 0.6,
     });
     const zAnt = world.addZone(radio.userData.anchors.antenna, {
       accepts: 'radio_antenna',
@@ -61,6 +65,7 @@ export default {
       label: 'radio_antenna_port',
       lock: true,
       primitive: 'insert',
+      alignTol: 0.7,
     });
 
     const knob = world.addKnob(parts.knob, {
@@ -121,7 +126,7 @@ export default {
         {
           id: 'attach_antenna',
           label: '안테나 체결',
-          hint: '안테나를 무전기 상단 좌측 포트에 정렬해 끼우십시오',
+          hint: '안테나를 세워 무전기 상단 좌측 포트에 정렬해 끼우십시오 (R+마우스로 회전)',
           on: (e, d) => e === 'snap' && d.zone === 'radio_antenna_port',
         },
         {

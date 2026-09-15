@@ -1,4 +1,5 @@
 import { Panel3D } from '../Panel3D.js';
+import { gradeHistogram, GRADE_COLOR } from '../../../data/Quality.js';
 import { C, rgba } from '../ui2d.js';
 import { qualityReport } from '../../../data/Annotations.js';
 
@@ -14,7 +15,7 @@ import { qualityReport } from '../../../data/Annotations.js';
 const ROW_H = 62;
 
 export class DatasetPanel extends Panel3D {
-  constructor({ store, logger, onOpenEpisode, onExport, onToast }) {
+  constructor({ store, logger, onOpenEpisode, onExport, onReplay, onToast }) {
     super({
       id: 'dataset',
       title: '데이터셋 · 수집 실적',
@@ -30,6 +31,7 @@ export class DatasetPanel extends Panel3D {
     this.logger = logger;
     this.onOpenEpisode = onOpenEpisode;
     this.onExport = onExport;
+    this.onReplay = onReplay;
     this.onToast = onToast;
     this.scroll = 0;
     store.on(() => this.markDirty());
@@ -49,9 +51,17 @@ export class DatasetPanel extends Panel3D {
 
     /* ---- headline cards ------------------------------------------------ */
     const done = S.labelledCount;
-    const trainable = list.length > 0 && done === list.length;
+    const grades = gradeHistogram(list);
+    const usable = list.length - grades.X;
+    const trainable = usable > 0 && done === list.length;
     const cards = [
-      { label: '수집 실적', value: `${list.length}`, unit: '개 시행 기록', color: C.text, tab: C.accent },
+      {
+        label: '수집 실적',
+        value: `${list.length}`,
+        unit: list.length ? `A ${grades.A} · B ${grades.B} · C ${grades.C} · X ${grades.X}` : '개 시행 기록',
+        color: C.text,
+        tab: C.accent,
+      },
       { label: '수집 플랫폼', value: S.dataset.robot, unit: '5 CHANNELS', color: C.text, tab: C.sand },
       // Say what the file is, not what it could become. It is JSONL until
       // `npm run to-lerobot` has been run over it.
@@ -59,7 +69,7 @@ export class DatasetPanel extends Panel3D {
       {
         label: '판정',
         value: trainable ? '학습 가능' : '라벨 필요',
-        unit: `${done}/${list.length} 판독 완료`,
+        unit: `${done}/${list.length} 판독 완료${grades.X ? ` · ${grades.X} 제외` : ''}`,
         color: trainable ? C.ok : C.warn,
         tab: trainable ? C.ok : C.warn,
       },
@@ -120,6 +130,14 @@ export class DatasetPanel extends Panel3D {
       d.text(`${(a.duration || 0).toFixed(1)}s`, x + listW - 128, ry + 30, {
         size: 17, mono: true, color: C.dim, align: 'right',
       });
+      // the episode's grade, stamped where the eye lands first after the id
+      const gr = a.quality?.grade;
+      if (gr) {
+        d.plate(x + 12, ry + 38, 88, 18, `QC ${gr} ${a.quality.score}`, {
+          size: 11,
+          color: GRADE_COLOR[gr] || C.faint,
+        });
+      }
       d.chip(null, x + listW - 112, ry + 12, labelled ? '판독 완료' : '판독 대기', {
         on: labelled,
         color: labelled ? C.ok : C.warn,
@@ -169,7 +187,15 @@ export class DatasetPanel extends Panel3D {
     });
     ry += 192;
 
-    d.btn('act:label', rightX, ry, rightW, 54, '판독 계속', { kind: 'primary', color: C.ok });
+    // Two things to do with a record: label it, or hand it to the lobby
+    // humanoid and watch it performed.
+    const lw = Math.round(rightW * 0.56);
+    d.btn('act:label', rightX, ry, lw - 6, 54, '판독 계속', { kind: 'primary', color: C.ok, size: 21 });
+    d.btn('act:replay', rightX + lw + 6, ry, rightW - lw - 6, 54, '동작 재현', {
+      color: C.accent,
+      size: 20,
+      disabled: !list.length,
+    });
   }
 
   onSelect(id, hit) {
@@ -190,6 +216,9 @@ export class DatasetPanel extends Panel3D {
       case 'act:clear':
         this.store.clear();
         this.onToast?.('데이터셋 파기', 'warn');
+        return true;
+      case 'act:replay':
+        this.onReplay?.(this.store.latest?.id || null);
         return true;
       case 'act:label': {
         const next = this.store.list.find((a) => a.segments.some((s) => !s.reviewed)) || this.store.latest;

@@ -3,8 +3,41 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-<title>ACTION ANNOTATION FACTORY</title>
+<title>판교 데이터 수집 FAB</title>
 <link rel="stylesheet" href="/src/styles.css" />
+
+<!-- A headset has no dev tools. If the module graph throws on its way up, the
+     boot card simply freezes on its initial text and every failure looks
+     identical to a slow download -- which is exactly how one Quest-only stall
+     got mistaken for a hang. Trap errors before the module loads and print
+     them where the operator is already looking. -->
+<script>
+(function () {
+  var shown = false;
+  function report(what, detail) {
+    if (shown) return;
+    shown = true;
+    var el = document.getElementById('vr-status');
+    if (el) el.textContent = what + ': ' + String(detail).slice(0, 120);
+  }
+  addEventListener('error', function (e) {
+    // Resource errors (a 404 on a chunk) do not bubble as messages.
+    if (e.target && e.target !== window && e.target.src) report('로드 실패', e.target.src);
+    else report('오류', (e.error && e.error.message) || e.message);
+  }, true);
+  addEventListener('unhandledrejection', function (e) {
+    report('비동기 오류', (e.reason && e.reason.message) || e.reason);
+  });
+  // Nothing replaced the placeholder after a generous wait: say so rather than
+  // leaving a line that claims a check is still running when it is not.
+  setTimeout(function () {
+    var el = document.getElementById('vr-status');
+    if (el && /확인 중/.test(el.textContent)) {
+      el.textContent = '부팅이 진행되지 않음 — 모듈 로딩 지연 또는 실패';
+    }
+  }, 25000);
+})();
+</script>
 </head>
 <body>
 <div id="app"></div>
@@ -13,14 +46,19 @@
 <div id="boot" class="overlay">
   <div class="boot-card">
     <div class="boot-tag">
-      PHYSICAL&nbsp;AI &nbsp;/&nbsp; DATA FACTORY
-      <span class="boot-plate">AR-07 · MLOPS</span>
+      PANGYO&nbsp;DATA&nbsp;COLLECTION&nbsp;FAB
+      <span class="boot-plate">PG-FAB · AR-07 · MLOPS</span>
     </div>
-    <h1>ACTION ANNOTATION<br><span>FACTORY</span></h1>
-    <p class="boot-sub">군용 정비창 시뮬레이터 · 8개 임무 스테이션<br>당신의 손동작이 로봇 학습 데이터가 됩니다</p>
+    <h1>판교 데이터 수집<br><span>FAB</span></h1>
+    <p class="boot-sub">판교 오피스 캡처 공간에 세운 로봇 학습 데이터 팹 · 8개 임무 베이<br>당신의 손동작이 로봇 학습 데이터가 됩니다</p>
+    <div class="boot-site">
+      <span class="bs-k">FACILITY</span><span>판교 데이터 수집 FAB</span>
+      <span class="bs-k">SITE</span><span>경기 성남시 판교 · 캡처 오피스 1F</span>
+      <span class="bs-k">LINE</span><span>BAY 01 – 08 · 70 m 동선</span>
+    </div>
 
     <div class="boot-brief">
-      <b>임무</b> &nbsp;정비창 8개 구역에서 지정된 작업을 수행한다.<br>
+      <b>임무</b> &nbsp;팹 8개 베이에서 지정된 작업을 수행한다.<br>
       <b>기록</b> &nbsp;머리·양손 25관절·물체 자세를 30 Hz로 채집한다.<br>
       <b>판독</b> &nbsp;수행 직후 행동 구간에 라벨을 부여하고 판정한다.
     </div>
@@ -34,6 +72,34 @@
         <b>VR로 입장</b>
         <small id="vr-status">WebXR 확인 중…</small>
       </button>
+      <button id="btn-spectate" class="mode-btn wide">
+        <b>VR 관전 (모니터)</b>
+        <small id="spectate-status">헤드셋 사용자의 시점을 이 화면에서 · 손 없음</small>
+      </button>
+    </div>
+
+    <!-- pairing: one side makes a session, the other types its code -->
+    <div class="boot-pair" id="boot-pair">
+      <div class="bp-make">
+        <button id="boot-make" type="button">접속 링크 만들기</button>
+        <span id="boot-make-text">이 PC에 세션을 열고 5자리 인증코드를 받습니다</span>
+      </div>
+      <form class="bp-enter" id="boot-enter">
+        <input id="boot-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="인증코드 5자리" autocomplete="off" spellcheck="false">
+        <button id="boot-code-go" type="submit">접속</button>
+        <span id="boot-code-text">받은 코드를 넣으면 같은 세션에 들어갑니다</span>
+      </form>
+    </div>
+
+    <div class="boot-party" id="boot-party">
+      <span id="boot-party-text">협업 세션 연결 중…</span>
+      <span class="bp-tools">
+        <input id="boot-room" type="text" maxlength="24" placeholder="방 이름" autocomplete="off" spellcheck="false">
+        <button id="boot-join" type="button">입장</button>
+        <button id="boot-copy" type="button">초대 링크</button>
+        <button id="boot-copy-watch" type="button" title="두 번째 모니터용 · 열자마자 관전으로 들어갑니다">모니터 링크</button>
+        <label><input id="boot-voice" type="checkbox"> 음성</label>
+      </span>
     </div>
 
     <div class="boot-keys">
@@ -49,12 +115,13 @@
       <span><kbd>B</kbd> 데이터셋</span>
       <span><kbd>N</kbd> 카메라 스트림</span>
       <span><kbd>H</kbd> 창 모아보기</span>
+      <span><kbd>[</kbd><kbd>]</kbd> 시점 높이</span>
       <span><kbd>Esc</kbd> 마우스 해제</span>
     </div>
 
     <div class="boot-handling">
       <span>// 훈련 시뮬레이션 · UNCLASSIFIED //</span>
-      <span>AR-07 / MLOPS · LEROBOT 30 HZ</span>
+      <span>PANGYO FAB · PG-FAB / AR-07 · LEROBOT 30 HZ</span>
     </div>
   </div>
 </div>
@@ -62,6 +129,10 @@
 <!-- ==================== IN-GAME HUD ==================== -->
 <div id="hud" class="hidden">
   <div id="crosshair"><i></i></div>
+  <!-- the session code, kept on screen so the other device can read it off this one -->
+  <div id="session-code" class="hidden"><span>세션 코드</span><b>—</b></div>
+  <!-- bottom-left: facility plate, so a screenshot says where it was taken -->
+  <div id="site-tag"><i></i><b>판교 데이터 수집 FAB</b><span>PANGYO DATA COLLECTION FAB · PG-FAB</span></div>
 
   <!-- top-left: current task -->
   <div id="task-panel" class="panel hidden">
@@ -98,8 +169,9 @@
 
   <!-- mission list (Tab) -->
   <div id="mission-list" class="hidden">
-    <h2>임무 목록 <small>MISSION BOARD</small></h2>
+    <h2>임무 목록 <small>PANGYO FAB · MISSION BOARD</small></h2>
     <div class="ml-grid"></div>
+    <div class="ml-peers hidden" id="ml-peers"></div>
     <div class="ml-foot">
       <button id="btn-export">데이터셋 내보내기 (JSONL)</button>
       <button id="btn-reset-all">전체 초기화</button>

@@ -4,6 +4,7 @@ import { placard, shuffle } from './helpers.js';
 import { makeLabel, glow, M, mat } from '../world/materials.js';
 
 const POOL = ['magazine', 'ifak', 'compass', 'flashlight', 'canteen', 'nvg'];
+const KIT_MASS = { magazine: 0.5, ifak: 0.45, compass: 0.12, flashlight: 0.25, canteen: 1.1, nvg: 0.6 };
 const POUCH_NAMES = ['좌상 파우치', '우상 파우치', '좌하 파우치', '우하 파우치'];
 
 /**
@@ -49,6 +50,7 @@ export default {
       items[kind] = world.addGrabbable(m, {
         tag: 'kit_' + kind,
         label: m.userData.spec.label,
+        mass: KIT_MASS[kind] ?? 0.4,
       });
     });
 

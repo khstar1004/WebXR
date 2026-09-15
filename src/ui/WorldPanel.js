@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { C, rgba, dtg } from './xr/ui2d.js';
+import { GRADE_COLOR } from '../data/Quality.js';
+import { BRAND } from '../config.js';
 
 /**
  * In-world instruction board. This is what carries the task in VR, where a DOM
@@ -69,11 +71,105 @@ export class WorldPanel {
     this.tex.needsUpdate = true;
   }
 
-  draw(spec, steps, hint, time) {
+  /**
+   * The board after a run: rank, time, errors, and what to do next.
+   *
+   * On a monitor the DOM result card carries this. In a headset that card does
+   * not exist, so without this the last thing the signage said was "step 5:
+   * active" and the visitor was left to infer from a chime that they had
+   * finished. Stays up until the operator leaves the bay or starts it again.
+   */
+  showResult(spec, r) {
+    if (!this.frame.visible) return;
+    this._sig = 'result';
+    this.drawResult(spec, r);
+    this.tex.needsUpdate = true;
+  }
+
+  drawResult(spec, r) {
     const g = this.g;
     const W = this.cv.width;
     const H = this.cv.height;
     const tint = spec?.color || C.accent;
+    this._plate(tint);
+    this._header(spec, `${r.time.toFixed(1)}s`, C.ok);
+
+    // rank, stamped large in the bay's colour
+    g.textAlign = 'center';
+    g.save();
+    g.shadowColor = rgba(tint, 0.85);
+    g.shadowBlur = 28;
+    g.fillStyle = tint;
+    g.font = '900 150px "SF Mono",ui-monospace,Consolas,monospace';
+    g.fillText(r.rank, 130, 250);
+    g.restore();
+    g.strokeStyle = rgba(tint, 0.5);
+    g.lineWidth = 2;
+    g.beginPath();
+    g.roundRect(56, 170, 148, 160, 6);
+    g.stroke();
+
+    g.textAlign = 'left';
+    g.fillStyle = C.text;
+    g.font = '800 40px "Pretendard","Noto Sans KR","Malgun Gothic",system-ui,sans-serif';
+    g.fillText(r.best ? '임무 완료 — 신기록' : '임무 완료', 250, 178);
+    g.fillStyle = C.faint;
+    g.font = '700 17px "SF Mono",ui-monospace,Consolas,monospace';
+    g.fillText(`MISSION COMPLETE  ·  RANK ${r.rank}`, 252, 214);
+
+    // the three numbers the DOM card shows, as a row of stat wells
+    const stats = [
+      [`${r.time.toFixed(1)}s`, 'TIME', C.warn],
+      [String(r.errors), 'ERRORS', r.errors ? C.bad : C.ok],
+      [String(r.frames), 'FRAMES', C.accent],
+    ];
+    if (r.quality) {
+      const q = r.quality;
+      stats.push([`${q.grade} ${q.score}`, 'DATA QC', GRADE_COLOR[q.grade] || C.faint]);
+    }
+    const wellW = stats.length > 3 ? 116 : 146;
+    const step = stats.length > 3 ? 122 : 160;
+    const x0 = stats.length > 3 ? 236 : 250;
+    stats.forEach(([v, label, col], i) => {
+      const x = x0 + i * step;
+      const y = 244;
+      g.fillStyle = 'rgba(0,0,0,0.42)';
+      g.beginPath();
+      g.roundRect(x, y, wellW, 76, 4);
+      g.fill();
+      g.strokeStyle = rgba(col, 0.45);
+      g.lineWidth = 1.2;
+      g.stroke();
+      g.fillStyle = col;
+      g.font = `800 ${stats.length > 3 ? 26 : 30}px "SF Mono",ui-monospace,Consolas,monospace`;
+      g.fillText(v, x + 14, y + 30);
+      g.fillStyle = C.faint;
+      g.font = '700 12px "SF Mono",ui-monospace,Consolas,monospace';
+      g.fillText(label, x + 14, y + 58);
+    });
+
+    // what to do now -- the two things a visitor in a headset can actually do
+    const hy = H - 130;
+    g.fillStyle = 'rgba(0,0,0,0.45)';
+    g.beginPath();
+    g.roundRect(34, hy, W - 68, 84, 3);
+    g.fill();
+    g.fillStyle = C.ok;
+    g.fillRect(34, hy, 4, 84);
+    g.font = '600 20px "Pretendard","Noto Sans KR","Malgun Gothic",system-ui,sans-serif';
+    g.fillStyle = C.text;
+    g.fillText('받침대의 START 버튼을 다시 누르면 숙련 단계로 재시도합니다.', 50, hy + 26);
+    g.fillStyle = C.dim;
+    g.fillText('다음 구역은 바닥의 안내선을 따라가십시오. 기록은 행동 판독 창에 올라와 있습니다.', 50, hy + 58);
+
+    this._footer();
+  }
+
+  /** Backing plate, caution strip and bolts -- what every state shares. */
+  _plate(tint) {
+    const g = this.g;
+    const W = this.cv.width;
+    const H = this.cv.height;
 
     g.clearRect(0, 0, W, H);
 
@@ -123,8 +219,13 @@ export class WorldPanel {
 
     g.textBaseline = 'middle';
     g.textAlign = 'left';
+  }
 
-    // ---- header -------------------------------------------------------
+  /** Designator tag, English name, title, and a figure at the right. */
+  _header(spec, rightText, rightColor = C.warn) {
+    const g = this.g;
+    const W = this.cv.width;
+    const tint = spec?.color || C.accent;
     const id = `임무 ${String(spec?.index ?? 0).padStart(2, '0')}`;
     // stencilled designator, on a stamped tag
     g.fillStyle = 'rgba(0,0,0,0.45)';
@@ -149,9 +250,9 @@ export class WorldPanel {
     g.fillText(spec?.title ?? '', 38, 92);
 
     g.textAlign = 'right';
-    g.fillStyle = C.warn;
+    g.fillStyle = rightColor;
     g.font = '800 32px "SF Mono",ui-monospace,Consolas,monospace';
-    g.fillText(`${time.toFixed(1)}s`, W - 38, 88);
+    g.fillText(rightText, W - 38, 88);
     g.textAlign = 'left';
 
     g.strokeStyle = C.line;
@@ -160,6 +261,27 @@ export class WorldPanel {
     g.moveTo(38, 120);
     g.lineTo(W - 38, 120);
     g.stroke();
+  }
+
+  /** Handling caveat and date-time group along the bottom edge. */
+  _footer() {
+    const g = this.g;
+    const W = this.cv.width;
+    const H = this.cv.height;
+    g.fillStyle = 'rgba(160,156,134,0.45)';
+    g.font = '700 12px "SF Mono",ui-monospace,Consolas,monospace';
+    g.fillText(`// ${BRAND.name} · 훈련 시뮬레이션 · UNCLASSIFIED · ${BRAND.code} //`, 38, H - 26);
+    g.textAlign = 'right';
+    g.fillText(dtg(), W - 38, H - 26);
+    g.textAlign = 'left';
+  }
+
+  draw(spec, steps, hint, time) {
+    const g = this.g;
+    const W = this.cv.width;
+    const H = this.cv.height;
+    this._plate(spec?.color || C.accent);
+    this._header(spec, `${time.toFixed(1)}s`);
 
     // ---- steps ---------------------------------------------------------
     let y = 158;
@@ -210,13 +332,7 @@ export class WorldPanel {
       wrap(g, hint, 48, hy + 20, W - 96, 24, 2);
     }
 
-    // ---- handling line --------------------------------------------------
-    g.fillStyle = 'rgba(160,156,134,0.45)';
-    g.font = '700 12px "SF Mono",ui-monospace,Consolas,monospace';
-    g.fillText(`// 훈련 시뮬레이션 · UNCLASSIFIED · AR-07 //`, 38, H - 26);
-    g.textAlign = 'right';
-    g.fillText(dtg(), W - 38, H - 26);
-    g.textAlign = 'left';
+    this._footer();
   }
 }
 

@@ -105,6 +105,10 @@ export class Engine {
       c.updateProjectionMatrix();
     }
     this.renderer.setSize(innerWidth, innerHeight);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(innerWidth, innerHeight);
+    }
   }
 
   /** fn(dt, elapsed) called every frame */
@@ -120,8 +124,74 @@ export class Engine {
       const dt = Math.min(this.clock.getDelta(), 0.05);
       this.frame = frame;
       for (const u of this._updaters) u(dt, this.clock.elapsedTime, frame);
-      this.renderer.render(this.scene, this.mode === 'xr' ? this.camera : this.viewCamera);
+      this.renderFrame();
     });
+  }
+
+  /** One frame through whatever pipeline the view currently uses. */
+  renderFrame() {
+    if (this.composer && this.mode !== 'xr') this.composer.render();
+    else this.renderer.render(this.scene, this.mode === 'xr' ? this.camera : this.viewCamera);
+  }
+
+  /**
+   * Desktop-only post-processing: ground-truth ambient occlusion.
+   *
+   * A shadow map cannot resolve the darkening where a battery meets a bench
+   * or a cable meets a socket, and without it every small object reads as
+   * pasted onto its surface. Screen-space AO puts it back for every pixel
+   * at once. It is never used in a headset -- two eyes at 72 Hz do not have
+   * the budget, and the composer bypasses the XR layer anyway -- so the
+   * frame loop falls through to a plain render whenever a session is on.
+   */
+  async enablePostFX({ ao = true, aoStrength = 0.9 } = {}) {
+    if (this.composer) return this.composer;
+    const [{ EffectComposer }, { RenderPass }, { GTAOPass }, { OutputPass }] = await Promise.all([
+      import('three/addons/postprocessing/EffectComposer.js'),
+      import('three/addons/postprocessing/RenderPass.js'),
+      import('three/addons/postprocessing/GTAOPass.js'),
+      import('three/addons/postprocessing/OutputPass.js'),
+    ]);
+    // The composer's own target has no multisampling; without it the frame
+    // would lose the antialiasing the canvas was created with.
+    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    const composer = new EffectComposer(this.renderer, rt);
+    this.renderPass = new RenderPass(this.scene, this.viewCamera);
+    composer.addPass(this.renderPass);
+    if (ao) {
+      const gtao = new GTAOPass(this.scene, this.viewCamera, innerWidth, innerHeight);
+      gtao.output = GTAOPass.OUTPUT.Default;
+      gtao.blendIntensity = aoStrength;
+      // Radius in metres: contact-scale, so a hand-held part darkens the bench
+      // under it without the whole room going muddy in the corners.
+      gtao.updateGtaoMaterial({
+        radius: 0.24,
+        distanceExponent: 1.4,
+        thickness: 1.0,
+        scale: 1.0,
+        samples: 12,
+        distanceFallOff: 1.0,
+        screenSpaceRadius: false,
+      });
+      gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 12 });
+      composer.addPass(gtao);
+      this.gtao = gtao;
+    }
+    composer.addPass(new OutputPass());
+    this.composer = composer;
+    this.on('viewchange', (cam) => {
+      this.renderPass.camera = cam;
+      if (this.gtao) this.gtao.camera = cam;
+    });
+    this._resize();
+    return composer;
+  }
+
+  disablePostFX() {
+    if (!this.composer) return;
+    this.composer.dispose?.();
+    this.composer = null;
+    this.gtao = null;
   }
 
   /** World-space position of the operator's head. */
@@ -145,6 +215,16 @@ export class Engine {
     const session = await navigator.xr.requestSession('immersive-vr', {
       optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'],
     });
+    // Every budget in QuestProfile is 13.9 ms -- two eyes at 72 Hz. Newer
+    // headsets come up at 90 or 120 and would hand us 11.1 or 8.3 ms instead,
+    // and a scene that fits 72 exactly then drops to reprojection at the
+    // higher rate, which is worse than a steady 72 ever looks. Ask for the
+    // rate the scene was tuned for; the call is optional and a headset that
+    // cannot offer it simply keeps its own.
+    const rates = session.supportedFrameRates;
+    if (session.updateTargetFrameRate && rates && Array.from(rates).includes(72)) {
+      session.updateTargetFrameRate(72).catch(() => {});
+    }
     await this.renderer.xr.setSession(session);
     return session;
   }

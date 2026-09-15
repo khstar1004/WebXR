@@ -46,10 +46,15 @@ export default {
       const c = P.cablePlug(k);
       c.position.set(-1.6 + i * 0.17, cy, 0.72 + (i % 2) * 0.16);
       root.add(c);
-      plugs[k] = world.addGrabbable(c, { tag: 'plug_' + k, label: KO[k] + ' 케이블' });
+      plugs[k] = world.addGrabbable(c, { tag: 'plug_' + k, label: KO[k] + ' 케이블', mass: 0.15 });
     });
 
     // ---- ports ------------------------------------------------------
+    const reject = (g, z) =>
+      setTimeout(() => {
+        z.contents = z.contents.filter((c) => c !== g);
+        g.reset();
+      }, 280);
     const zones = {};
     KINDS.forEach((k) => {
       zones[k] = world.addZone(mast.userData.anchors.ports[k], {
@@ -58,15 +63,24 @@ export default {
         label: 'port_' + k,
         lock: true,
         primitive: 'plug',
+        // a connector goes in straight or not at all
+        alignTol: 0.6,
         onSnap: (g, z) => {
           const right = g.tag === 'plug_' + k;
+          if (right && k === 'power' && !ctx.state.connected?.has('ground')) {
+            // Field rule for any mast: ground strap first, power last. Landing
+            // power on an unbonded mast is the fault, not the wrong port.
+            ctx.api.fail('접지 결선 전 전원 결선 금지', 'safety');
+            reject(g, z);
+            return;
+          }
           world.emit('plug', { object: g.tag, port: k, correct: right, primitive: 'plug' });
-          if (right) return;
+          if (right) {
+            ctx.state.connected?.add(k);
+            return;
+          }
           ctx.api.fail(`${KO[k]} 포트에 잘못된 커넥터`);
-          setTimeout(() => {
-            z.contents = z.contents.filter((c) => c !== g);
-            g.reset();
-          }, 280);
+          reject(g, z);
         },
       });
     });
@@ -75,7 +89,13 @@ export default {
     const meter = P.testMeter();
     meter.position.set(-1.15, cy, 1.0);
     root.add(meter);
-    const gMeter = world.addGrabbable(meter, { tag: 'test_meter', label: '도통 시험기' });
+    const gMeter = world.addGrabbable(meter, {
+      tag: 'test_meter',
+      label: '도통 시험기',
+      mass: 0.5,
+      // held like a meter: display tipped up toward the eye
+      grip: { euler: [-0.55, 0, 0], pos: [0, -0.02, -0.06] },
+    });
 
     const tp = P.anchor('testpoint', 0, 0.82, 0.16);
     mast.add(tp);
@@ -106,7 +126,12 @@ export default {
     /* ---------------------------------------------------------------- */
 
     return {
+      arm() {
+        ctx.state.connected = new Set();
+      },
+
       reset() {
+        ctx.state.connected = new Set();
         Object.values(plugs).forEach((g) => g.reset());
         gMeter.reset();
         Object.values(zones).forEach((z) => z.clear());
@@ -122,8 +147,8 @@ export default {
       steps: [
         {
           id: 'connect_all',
-          label: '색상별 케이블 4본 결선',
-          hint: '커넥터 색과 포트 링 색을 맞추십시오 (적-전원 / 청-데이터 / 녹-안테나 / 황-접지)',
+          label: '색상별 케이블 4본 결선 — 접지 먼저, 전원 마지막',
+          hint: '황-접지를 먼저 결선하십시오. 그 다음 청-데이터 / 녹-안테나, 적-전원은 마지막입니다',
           need: 4,
           on: (e, d) => e === 'plug' && d.correct,
           done: () => setLamp(ctx.refs.parts.status, 0xffb547, 0.9),

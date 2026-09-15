@@ -7,19 +7,28 @@
   "scripts": {
     "dev": "vite --host",
     "dev:quest": "vite --host --mode quest",
+    "dev:funnel": "vite --host --mode funnel",
     "build": "vite build",
     "preview": "vite preview --host",
     "bake:site": "node tools/compress-textures.mjs assets-src/Pangyo_cinematic.glb assets-src/.pangyo.tex.glb && node tools/bake-site.mjs assets-src/.pangyo.tex.glb \"public/site/pangyo.opt.glb\"",
     "test:paint": "node dev/paint-smoke.mjs",
     "test:hud": "node dev/hud-smoke.mjs",
     "test:realism": "node dev/realism-smoke.mjs",
+    "test:xr": "node dev/page-smoke.mjs dev/xr-smoke.js",
     "assets": "node tools/fetch-assets.mjs",
     "assets:hdri": "node tools/fetch-hdri.mjs",
     "models:audit": "node tools/check-model.mjs --audit",
     "bake:props": "node tools/bake-props.mjs",
     "fetch:humanoid": "node tools/fetch-humanoid.mjs",
     "bake:humanoid": "node tools/bake-humanoid.mjs",
-    "to-lerobot": "node tools/to-lerobot.mjs"
+    "to-lerobot": "node tools/to-lerobot.mjs",
+    "test:mp": "node dev/page-smoke.mjs dev/mp-smoke.js",
+    "test:party": "node dev/party-smoke.mjs",
+    "party": "node server/party.mjs",
+    "test:tasks": "node dev/page-smoke.mjs dev/tasks-smoke.js",
+    "test:boot": "node dev/page-smoke.mjs dev/boot-smoke.js",
+    "test": "node dev/test-all.mjs",
+    "test:data": "node dev/data-smoke.mjs"
   },
   "dependencies": {
     "three": "^0.185.1"
@@ -30,6 +39,10 @@
     "@gltf-transform/extensions": "^4.4.2",
     "@gltf-transform/functions": "^4.4.2",
     "@vitejs/plugin-basic-ssl": "^2.1.0",
-    "vite": "^7.1.5"
+    "vite": "^7.1.5",
+    "ws": "^8.21.3"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }

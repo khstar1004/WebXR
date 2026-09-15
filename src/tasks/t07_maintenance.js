@@ -14,11 +14,11 @@ export default {
   index: 7,
   title: '야전 발전기 정비',
   en: 'FIELD GENERATOR MAINTENANCE',
-  desc: '렌치로 점검구 볼트를 풀고 덮개를 탈거한 뒤 오염 여과기를 교체하고 원상 복구한다.',
-  primitives: ['grasp', 'screw', 'extract', 'place', 'insert', 'align'],
+  desc: '주전원을 차단하고 렌치로 점검구 볼트를 풀어 덮개를 탈거한 뒤 오염 여과기를 교체하고 원상 복구 후 전원을 복구한다.',
+  primitives: ['knob_turn', 'grasp', 'screw', 'extract', 'place', 'insert', 'align'],
   color: '#c9a227',
   difficulty: 3,
-  par: 115,
+  par: 125,
 
   build(ctx) {
     const { root, world } = ctx;
@@ -44,20 +44,51 @@ export default {
     wr.position.set(-1.75, cy, 0.62);
     wr.rotation.set(Math.PI / 2, 0, 0.3);
     root.add(wr);
-    const gWrench = world.addGrabbable(wr, { tag: 'wrench', label: '조합 렌치' });
+    const gWrench = world.addGrabbable(wr, {
+      tag: 'wrench',
+      label: '조합 렌치',
+      mass: 0.35,
+      // handle in the palm, head forward and up: how a wrench is carried
+      grip: { euler: [0.35, 0.4, -0.25], pos: [0, -0.03, -0.1] },
+    });
 
     const fresh = P.filterCartridge(false);
     fresh.position.set(-1.35, cy, 0.95);
     root.add(fresh);
-    const gFresh = world.addGrabbable(fresh, { tag: 'filter_new', label: '신품 여과기' });
+    const gFresh = world.addGrabbable(fresh, { tag: 'filter_new', label: '신품 여과기', mass: 0.8 });
 
     const clog = P.filterCartridge(true);
     root.add(clog);
-    const gClog = world.addGrabbable(clog, { tag: 'filter_old', label: '오염 여과기' });
+    const gClog = world.addGrabbable(clog, { tag: 'filter_old', label: '오염 여과기', mass: 0.9 });
 
     const panel = P.accessPanel();
     root.add(panel);
-    const gPanel = world.addGrabbable(panel, { tag: 'access_panel', label: '점검구 덮개' });
+    const gPanel = world.addGrabbable(panel, { tag: 'access_panel', label: '점검구 덮개', mass: 1.6 });
+
+    // ---- main isolator: the lock-out that heads every generator card -------
+    // Nothing on a running genset gets opened. The isolator lives beside the
+    // gauge; it starts ON, has to be turned OFF before a bolt will move, and
+    // ON again once the cover is back -- which is the last step of the job.
+    const isoMesh = new THREE.Group();
+    isoMesh.name = 'isolator';
+    // the rotary itself, lying along +Z, with a pointer that turns with it
+    isoMesh.add(P.cyl(0.03, 0.03, mat(0x8a2b2b, 0.55, 0.25), 0, 0, 0).rotateX(Math.PI / 2));
+    isoMesh.add(P.box(0.006, 0.026, 0.008, mat(0xe8e3d2, 0.5, 0.1), 0, 0.016, 0.017));
+    isoMesh.position.set(0.4, 0.79, 0.375);
+    gen.add(isoMesh);
+    gen.add(P.cyl(0.04, 0.006, M.metalDark, 0.4, 0.79, 0.362).rotateX(Math.PI / 2));
+    const isoLbl = makeLabel('MAIN  ON / OFF', { width: 0.12, height: 0.03, color: '#dfe7ef', px: 96 });
+    isoLbl.position.set(0.4, 0.745, 0.376);
+    gen.add(isoLbl);
+    const isolator = world.addKnob(isoMesh, {
+      axis: new THREE.Vector3(0, 0, 1),
+      min: 0,
+      max: Math.PI / 2,
+      start: Math.PI / 2,
+      detents: 1,
+      label: 'gen_main',
+      radius: 0.06,
+    });
 
     // ---- destinations -----------------------------------------------------
     const tray = P.crate(0.72, 0.16, 0.5, 0x3a4048);
@@ -96,6 +127,7 @@ export default {
       label: 'filter_bay',
       lock: true,
       primitive: 'insert',
+      alignTol: 0.6,
     });
     const zPanel = world.addZone(anchors.panelMount, {
       accepts: 'access_panel',
@@ -103,6 +135,8 @@ export default {
       label: 'panel_mount',
       lock: true,
       primitive: 'insert',
+      // four bolt holes: it fits one way
+      alignTol: 0.5,
     });
 
     // ---- bolts become rotary controls ---------------------------------------
@@ -118,7 +152,7 @@ export default {
       }),
     );
 
-    ctx.refs = { gen, parts, anchors, bolts, gWrench, gFresh, gClog, gPanel, zTray, zWaste, zFilter, zPanel };
+    ctx.refs = { gen, parts, anchors, bolts, isolator, gWrench, gFresh, gClog, gPanel, zTray, zWaste, zFilter, zPanel };
 
     /* ---------------------------------------------------------------- */
 
@@ -164,20 +198,29 @@ export default {
           k.object.visible = true;
           k.enabled = false;
         });
+        isolator.reset();
         setLamp(parts.gauge, 0xff5f6d, 0.9);
         ctx.state.phase = 'remove';
         ctx.state.out = new Set();
         ctx.state.in = new Set();
+        ctx.state.restoring = false;
+        ctx.state.done = false;
       },
 
       update(dt) {
         const holdingWrench = world.hands.active.some((h) => h.held === gWrench);
         const st = ctx.state;
+        // Locked out while the isolator is off. The gauge goes dark with it.
+        const lockedOut = isolator.normalized < 0.1;
+        if (lockedOut !== st.lockedOut) {
+          st.lockedOut = lockedOut;
+          setLamp(parts.gauge, lockedOut ? 0x2a2f36 : st.done ? 0x39d98a : 0xff5f6d, 0.9);
+        }
 
         for (let i = 0; i < bolts.length; i++) {
           const k = bolts[i];
           if (st.phase === 'remove') {
-            k.enabled = holdingWrench && !st.out.has(i);
+            k.enabled = holdingWrench && lockedOut && !st.out.has(i);
             if (!st.out.has(i) && k.normalized > 0.95) {
               st.out.add(i);
               k.object.visible = false;
@@ -201,10 +244,18 @@ export default {
       },
 
       onComplete() {
+        ctx.state.done = true;
         setLamp(parts.gauge, 0x39d98a, 0.95);
       },
 
       steps: [
+        {
+          id: 'lockout',
+          label: '주전원 차단 (MAIN → OFF)',
+          hint: '발전기 우측 상단의 붉은 주전원 스위치를 OFF까지 돌리십시오 — 차단 전에는 볼트가 풀리지 않습니다',
+          on: (e, d) => e === 'knob_turn' && d.id === 'gen_main' && d.norm < 0.1,
+          done: () => ctx.api.ok('주전원 차단', 'LOCK-OUT · SAFE TO OPEN'),
+        },
         {
           id: 'unbolt',
           label: '렌치로 점검구 볼트 4개 해체',
@@ -265,6 +316,19 @@ export default {
             ctx.state.phase = 'tighten';
           },
           on: (e, d) => e === 'screw' && d.action === 'in',
+        },
+        {
+          id: 'restore_power',
+          label: '주전원 복구 (MAIN → ON)',
+          hint: '덮개가 체결됐으니 주전원 스위치를 ON으로 되돌리십시오',
+          enter: () => {
+            ctx.state.phase = 'idle';
+            ctx.state.restoring = true;
+          },
+          // Only once the cover is back on. Without the guard the very first
+          // click off ON (norm 0.94) reads as "restored" to the order check
+          // and the lock-out itself gets scored as jumping ahead.
+          on: (e, d) => e === 'knob_turn' && d.id === 'gen_main' && d.norm > 0.9 && !!ctx.state.restoring,
         },
       ],
     };

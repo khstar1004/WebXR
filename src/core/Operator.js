@@ -57,7 +57,10 @@ const STAND_HEIGHT = 1.48;
 // same place your own body is -- drawing them just fills the lower half of the
 // frame with the inside of a chest plate.
 const FIRST_PERSON_LINKS = /^right_(shoulder|elbow|wrist|hand)/;
-const URL = 'humanoid/g1.glb';
+// Rooted at the app base rather than page-relative: the smoke runner serves
+// its page from /dev/, where a relative path fetched the SPA fallback HTML
+// and the loader choked on '<!doctype'.
+const URL = (import.meta.env?.BASE_URL || '/') + 'humanoid/g1.glb';
 
 const clamp = THREE.MathUtils.clamp;
 
@@ -125,7 +128,8 @@ export class Operator {
       if (!o.isMesh) return;
       let link = o;
       while (link && !this.links.has(link.name)) link = link.parent;
-      this._meshes.push({ mesh: o, first: FIRST_PERSON_LINKS.test(link?.name || '') });
+      const name = link?.name || '';
+      this._meshes.push({ mesh: o, first: FIRST_PERSON_LINKS.test(name), link: name, cut: false });
     });
     this._buildArm('right');
     this._buildArm('left');
@@ -148,6 +152,17 @@ export class Operator {
     this._lean = 0;
     this._stretch = 0;
     this._third = false;
+    // Where the body stands, in the parent's frame. Zero on desktop, where the
+    // rig *is* the operator; in a headset the rig is the room and the body has
+    // to go where the head actually is -- see `updateXR`.
+    this.anchor = new THREE.Vector3();
+    // The waist, in URDF order. Logged next to the arms: a lean is part of how
+    // the hand got where it got, and a replay without it stands up straight
+    // while the arm reaches for a bench it can no longer touch.
+    this.waist = ['waist_yaw_joint', 'waist_roll_joint', 'waist_pitch_joint']
+      .map((n) => this.joints.get(n))
+      .filter(Boolean);
+    this._reachL = 0;
     this.setThirdPerson(false);
   }
 
@@ -466,7 +481,18 @@ export class Operator {
    */
   setThirdPerson(on) {
     this._third = on;
-    for (const m of this._meshes) m.mesh.visible = on || m.first;
+    for (const m of this._meshes) m.mesh.visible = (on || m.first) && !m.cut;
+  }
+
+  /**
+   * Take whole links off the robot -- the legs of a machine mounted on a
+   * column, say. Meshes only, as everywhere here: the nodes stay so the chain
+   * above them keeps its frame. Survives every later visibility toggle.
+   * @param {RegExp|null} re matched against the link name
+   */
+  setLinkFilter(re) {
+    for (const m of this._meshes) m.cut = !!re && re.test(m.link);
+    this.setThirdPerson(this._third);
   }
 
   /**
@@ -477,7 +503,7 @@ export class Operator {
    */
   setOccluding(tooClose) {
     if (!this._third) return; // first person already draws only the arm
-    for (const m of this._meshes) m.mesh.visible = !tooClose || m.first;
+    for (const m of this._meshes) m.mesh.visible = (!tooClose || m.first) && !m.cut;
   }
 
   setVisible(v) {
@@ -491,8 +517,10 @@ export class Operator {
    * @param {THREE.Vector3|null} handTarget where the live hand is, or null
    * @param {number} grip 0..1, the same value the glove's fingers close on
    * @param {number} crouch 0 standing, 1 fully crouched
+   * @param {THREE.Vector3|null} leftTarget where the other hand is, if tracked
+   * @param {number} leftGrip 0..1 for the left fingers when `leftTarget` is set
    */
-  update(dt, pitch, rigPos, handTarget, grip = 0, crouch = 0) {
+  update(dt, pitch, rigPos, handTarget, grip = 0, crouch = 0, leftTarget = null, leftGrip = 0.25) {
     // Ground speed, smoothed: the gait should not stutter on a dropped frame.
     _v.subVectors(rigPos, this._prev).setY(0);
     this._prev.copy(rigPos);
@@ -547,13 +575,13 @@ export class Operator {
     if (handTarget && this._stretch > 0.001 && this.root.parent) {
       this.root.parent.updateMatrixWorld(true);
       _lean3.copy(handTarget);
-      this.root.parent.worldToLocal(_lean3).setY(0);
+      this.root.parent.worldToLocal(_lean3).sub(this.anchor).setY(0);
       if (_lean3.lengthSq() > 1e-6) _lean3.normalize().multiplyScalar(this._stretch * 0.19);
       else _lean3.set(0, 0, 0);
     } else _lean3.set(0, 0, 0);
     const shiftK = Math.min(1, dt * 9);
-    this.root.position.x += (_lean3.x - this.root.position.x) * shiftK;
-    this.root.position.z += (_lean3.z - this.root.position.z) * shiftK;
+    this.root.position.x += (this.anchor.x + _lean3.x - this.root.position.x) * shiftK;
+    this.root.position.z += (this.anchor.z + _lean3.z - this.root.position.z) * shiftK;
 
     // Drop the pelvis by exactly as much as folding the legs lifted the feet,
     // so the boots stay on the floor through the whole squat, plus a little
@@ -567,16 +595,73 @@ export class Operator {
       if (ankle) ankle.set(ankle.angle - this._stretch * 0.22);
     }
 
-    // Idle left arm, swinging against the legs.
-    set('left_shoulder_pitch_joint', 0.22 - swing * 0.6);
-    set('left_elbow_joint', 0.55 + Math.abs(swing) * 0.2);
+    // Idle left arm, swinging against the legs -- unless a second hand is
+    // tracked, in which case it is driven like the right one.
+    if (!leftTarget) {
+      set('left_shoulder_pitch_joint', 0.22 - swing * 0.6);
+      set('left_elbow_joint', 0.55 + Math.abs(swing) * 0.2);
+    }
 
-    // ...and the right arm goes wherever the operator's hand is, with the
-    // fingers closing on whatever the glove is doing.
+    // The body was just moved and bent; bring the whole tree up to date before
+    // the solver reads a shoulder off it. Otherwise the first CCD pass works
+    // from last frame's transforms, which in a headset -- where the anchor and
+    // yaw move every frame -- puts the palm a stride behind the hand.
+    this.root.updateWorldMatrix(true, true);
+
+    // ...and the arms go wherever the operator's hands are, with the fingers
+    // closing on whatever the gloves are doing.
     if (handTarget) this._reach = this._solveArm(this.armR, handTarget);
     else this._reach = 0;
+    if (leftTarget) this._reachL = this._solveArm(this.armL, leftTarget);
+    else this._reachL = 0;
     this.setGrip('right', grip);
-    this.setGrip('left', 0.25); // a relaxed idle curl, not a flat paddle
+    this.setGrip('left', leftTarget ? leftGrip : 0.25); // a relaxed idle curl, not a flat paddle
+  }
+
+  /**
+   * The headset version of `update`.
+   *
+   * On desktop the rig is the operator: the camera hangs off it at eye height
+   * and the body stands at its origin. In a headset the rig is the *room* --
+   * the reference space -- and the head wanders around inside it, so the body
+   * has to be walked under the head and turned to face where it looks before
+   * the arms are solved onto the hands. Nothing here is drawn (the robot is
+   * hidden in XR: you are standing inside it) but the joint angles it settles
+   * on are what the logger writes, and without this pass a headset episode
+   * carried the rest pose 30 times a second.
+   *
+   * @param {THREE.Vector3} headPos world
+   * @param {THREE.Quaternion} headQuat world
+   * @param {THREE.Vector3|null} rightTarget world grab point of the right hand
+   * @param {THREE.Vector3|null} leftTarget world grab point of the left hand
+   */
+  updateXR(dt, headPos, headQuat, rightTarget, leftTarget, gripR = 0.25, gripL = 0.25) {
+    const parent = this.root.parent;
+    if (!parent) return;
+    parent.updateWorldMatrix(true, false);
+    _hl.copy(headPos);
+    parent.worldToLocal(_hl);
+    this.anchor.set(_hl.x, 0, _hl.z);
+
+    // The body turns with the head's yaw and only its yaw; the pitch goes to
+    // the waist through `update`, the way it does on desktop.
+    _fwd.set(0, 0, -1).applyQuaternion(headQuat);
+    const pitch = Math.asin(clamp(_fwd.y, -1, 1));
+    _fwd.transformDirection(_inv.copy(parent.matrixWorld).invert()).setY(0);
+    if (_fwd.lengthSq() > 1e-6) {
+      const yaw = Math.atan2(-_fwd.x, -_fwd.z);
+      let d = yaw - this.root.rotation.y;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      this.root.rotation.y += d * Math.min(1, dt * 10);
+    }
+
+    // A head lower than standing eye height is a bent knee, as on desktop.
+    const crouch = clamp(
+      (TUNING.eyeHeight - _hl.y) / (TUNING.eyeHeight - TUNING.crouchEyeHeight),
+      0,
+      1,
+    );
+    this.update(dt, pitch, headPos, rightTarget, gripR, crouch, leftTarget, gripL);
   }
 
   stats() {
@@ -615,3 +700,6 @@ const _lean3 = new THREE.Vector3();
 const _reach2 = new THREE.Vector3();
 const _foot = new THREE.Vector3();
 const _rigAt = new THREE.Vector3();
+const _hl = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
+const _inv = new THREE.Matrix4();

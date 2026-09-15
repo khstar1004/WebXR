@@ -136,6 +136,19 @@ function harness() {
     click();
   };
 
+  /**
+   * Turn the held object to the socket's attitude -- what a player does with
+   * R + mouse (or a wrist) before a keyed part will seat. The hold frame is
+   * level yaw, so the offset that lands the object on the slot's orientation
+   * is simply the slot's orientation seen from that frame.
+   */
+  const alignHeld = (slot) => {
+    const g = H.held;
+    if (!g) return;
+    const inv = H.quaternion.clone().invert();
+    g._grabOffsetQuat.copy(inv.multiply(slot.quat));
+  };
+
   const carryTo = (zoneLabel, tries = 3) => {
     const z = zOf(zoneLabel);
     if (!z) throw new Error('no zone ' + zoneLabel);
@@ -145,7 +158,8 @@ function harness() {
       walkTo(slot.pos);
       aim(slot.pos);
       setReach(slot.pos);
-      tick(30);
+      if (z.alignTol !== null) alignHeld(slot);
+      tick(45);
       // Sibling slots sit centimetres apart; landing in any of them is a pass.
       if (g.lockedIn || z.contents.includes(g)) return z;
     }
@@ -227,7 +241,7 @@ function harness() {
 
   return {
     A, E, W, HS, T, F, D, H, errors,
-    tick, aim, click, grab, release, carryTo, pressBtn, toggleLatch, aimPoints,
+    tick, aim, click, grab, release, carryTo, alignHeld, pressBtn, toggleLatch, aimPoints,
     spinKnob, inspectHeld, probeAt, stand, gOf, zOf, kOf, bOf, lOf, wpos, setReach,
     walkTo, probe,
     ctxOf: (id) => T.tasks.get(id).ctx,
@@ -294,7 +308,8 @@ const SOLVERS = {
   },
 
   t06_cable(h) {
-    for (const k of ['power', 'data', 'antenna', 'ground']) {
+    // ground strap first, power last -- the mast's own rule
+    for (const k of ['ground', 'data', 'antenna', 'power']) {
       h.grab('plug_' + k);
       h.carryTo('port_' + k);
     }
@@ -304,6 +319,8 @@ const SOLVERS = {
   },
 
   t07_maintenance(h) {
+    // lock-out before anything is opened
+    h.spinKnob('gen_main', -1);
     h.grab('wrench');
     for (let i = 0; i < 4; i++) h.spinKnob('bolt' + i, 1);
     h.release();
@@ -318,6 +335,7 @@ const SOLVERS = {
     h.grab('wrench');
     for (let i = 0; i < 4; i++) h.spinKnob('bolt' + i, -1);
     h.release();
+    h.spinKnob('gen_main', 1);
   },
 
   t08_fault(h) {

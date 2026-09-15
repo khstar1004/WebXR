@@ -4,17 +4,25 @@ import { DesktopControls } from './core/DesktopControls.js';
 import { HandSystem } from './core/Hands.js';
 import { InteractionWorld, Knob } from './core/Interactables.js';
 import { Operator } from './core/Operator.js';
+import { ReplayRobot } from './core/ReplayRobot.js';
 import { ThirdPerson } from './core/ThirdPerson.js';
 import { ActionLogger } from './data/ActionLogger.js';
 import { Factory } from './world/Factory.js';
 import { preloadModels } from './world/assets.js';
+import { loadSurfaces, surfacesReady } from './world/pbr.js';
+// On the handle for the screenshot smokes: a module imported from a test page
+// is a second instance with an empty model registry, this one is the real one.
+import * as props from './world/props.js';
 import { Atmosphere } from './world/Atmosphere.js';
 import { Site, PANGYO } from './world/Site.js';
+import { BRAND } from './config.js';
 import { Comfort } from './core/Comfort.js';
+import { Teleport } from './core/Teleport.js';
 import { QuestProfile } from './core/QuestProfile.js';
 import { Clearance } from './world/Clearance.js';
 import { Wayfinding } from './world/Wayfinding.js';
 import { collectProtected, collectExposed, mergeStatics } from './world/mergeStatics.js';
+import { applyMarkings } from './world/Markings.js';
 import { loadEnvironment, chamferEdges, dressMaterials, tuneShadows, ContactShadows } from './world/Realism.js';
 import { TaskEngine } from './tasks/TaskEngine.js';
 import { TASKS } from './tasks/index.js';
@@ -27,6 +35,13 @@ import { Audio } from './ui/Audio.js';
 import { SpatialUI } from './ui/xr/SpatialUI.js';
 import { Keyboard3D } from './ui/xr/Keyboard3D.js';
 import { WristMenu } from './ui/xr/WristMenu.js';
+import { Toast3D } from './ui/xr/Toast3D.js';
+import { StepCard } from './ui/xr/StepCard.js';
+import { Party } from './net/Party.js';
+import { Voice } from './net/Voice.js';
+import { Multiplayer } from './net/Multiplayer.js';
+import { Spectator } from './net/Spectator.js';
+import { MonitorBridge } from './net/MonitorBridge.js';
 import { CapturePanel } from './ui/xr/panels/CapturePanel.js';
 import { AnnotatePanel } from './ui/xr/panels/AnnotatePanel.js';
 import { DatasetPanel } from './ui/xr/panels/DatasetPanel.js';
@@ -43,6 +58,35 @@ const engine = new Engine(document.getElementById('app'));
 const desktop = new DesktopControls(engine);
 const hands = new HandSystem(engine, desktop);
 const thirdPerson = new ThirdPerson(engine);
+
+/* The boot card is static markup until this whole module finishes evaluating,
+ * and the two top-level awaits below pull ~15 MB of GLB before that happens.
+ * On a headset reaching the dev server over a relay that is minutes of a card
+ * that still reads "WebXR 확인 중…", which is indistinguishable from a hang --
+ * the first real report of this was someone waiting on exactly that screen.
+ * So probe XR and narrate the download here, before anything blocks. The
+ * button itself is still armed at the bottom of the file, where its click
+ * handler exists; this only ever writes the line underneath it. */
+const bootStatus = (() => {
+  const el = document.getElementById('vr-status');
+  let done = false;
+  return {
+    say(text) { if (el && !done) el.textContent = text; },
+    // Once the real support check downstream has spoken, nothing here should
+    // overwrite it -- that line is the one the operator acts on.
+    seal() { done = true; },
+  };
+})();
+
+let bootHasXR = false;
+engine
+  .supportsVR()
+  .then((ok) => {
+    bootHasXR = ok;
+    bootStatus.say(ok ? '헤드셋 감지됨 · 에셋 받는 중…' : 'WebXR 헤드셋 없음 — 데스크톱으로 체험하세요');
+  })
+  .catch(() => {});
+
 // Stick locomotion narrows the view; see core/Comfort.js for why.
 const comfort = new Comfort(engine);
 // The headset gets a cut-down profile: two eyes inside 13.9 ms is a different
@@ -52,6 +96,11 @@ const questProfile = new QuestProfile(engine, (p) => {
   detailRange = p.detail;
   engine.renderer.shadowMap.needsUpdate = true;
 });
+// The governor's steps are worth a quiet word: an operator who sees the props
+// thin out or the shadows go should know it was the frame budget, not a fault.
+questProfile.onLevel = (level, label) => {
+  hud.toast(level ? '화질 자동 조정' : '화질 복원', 'info', level ? label.toUpperCase() : 'FULL PROFILE');
+};
 
 // The figure you watch in third person: a real Unitree G1, driven by joint
 // angle inside the manufacturer's own limits.
@@ -83,10 +132,22 @@ const world = new InteractionWorld(engine, hands, logger);
 const hud = new Hud();
 const audio = new Audio();
 const panel = new WorldPanel(engine.scene);
+// Every toast also goes out into the room; the copy only draws in a headset,
+// where the DOM strip the HUD writes to is not composited at all.
+const toast3d = new Toast3D(engine);
+// The current step under the gaze, for the headset: see StepCard.js.
+const stepCard = new StepCard(engine);
+hud.onToast = (msg, kind, sub) => toast3d.push(msg, kind, sub);
 
 // Authored GLBs replace any procedural prop they are listed for; with no
 // manifest present this resolves instantly and the hall builds itself.
-await preloadModels();
+bootStatus.say(bootHasXR ? '헤드셋 감지됨 · 프롭 에셋 받는 중…' : '프롭 에셋 받는 중…');
+// The captured surfaces load beside the models: every `mat()` call during the
+// build reads them, so they have to be in memory before the first bay stands.
+// `?pbr=0` keeps the synthetic grain, for a headset that cannot afford three
+// texture reads per map.
+const PBR = new URLSearchParams(location.search).get('pbr') !== '0';
+await Promise.all([preloadModels(), PBR ? loadSurfaces() : Promise.resolve(0)]);
 
 // The environment is a captured location by default; ?site=none falls back to
 // the procedural hangar, which is still useful for a headset-free kiosk.
@@ -94,7 +155,17 @@ const useSite = new URLSearchParams(location.search).get('site') !== 'none';
 let site = null;
 if (useSite) {
   try {
-    site = await Site.load(engine, PANGYO);
+    site = await Site.load(engine, PANGYO, (ev) => {
+      // `lengthComputable` is false when the response is chunked without a
+      // Content-Length, which is what a proxy in front of the dev server
+      // tends to produce -- fall back to raw bytes so the number still moves.
+      const mb = (ev.loaded / 1048576).toFixed(1);
+      bootStatus.say(
+        ev.lengthComputable && ev.total
+          ? `${BRAND.name} 불러오는 중 ${Math.round((ev.loaded / ev.total) * 100)}% · ${mb} MB`
+          : `${BRAND.name} 불러오는 중 · ${mb} MB`,
+      );
+    });
     site.clearZone();
   } catch (e) {
     console.warn('[site] failed to load, falling back to the procedural hall', e);
@@ -115,6 +186,20 @@ let walkTest = null;
 const _walkHead = new THREE.Vector3();
 let walkBounds = { x0: -LAYOUT.hallW / 2 + 0.9, x1: LAYOUT.hallW / 2 - 0.9,
                    z0: -LAYOUT.hallD / 2 + 0.9, z1: LAYOUT.hallD / 2 - 0.9 };
+
+// Right stick forward: an arc and a disc, release to be there. Reads the same
+// mask and rectangle the stick walk does, through closures so it sees them
+// once the site has set them. The jump lands with a blink and a tap on the
+// controller, which is what tells the hand the stick did something.
+const teleport = new Teleport(engine, {
+  walkable: (x, z) => (walkTest ? walkTest(x, z) : true),
+  bounds: () => walkBounds,
+  floorY: site ? site.spec.floorY ?? 0 : 0,
+  onJump: (hand) => {
+    comfort.blink(0.22);
+    if (hand) hands.pulse(hand, 0.5, 30);
+  },
+});
 
 if (site) {
   const b = site.spec.bounds;
@@ -227,12 +312,93 @@ if (site) {
 // them rather than maintaining a second list that can drift.
 thirdPerson.setBlockers([...factory.colliders, site?.root].filter(Boolean));
 
+// The humanoid that plays your work back: a second G1, waist-up on a column
+// in the lobby, that runs the joint angles of any recorded episode. It faces
+// the spawn, so it is the first thing a visitor meets and the thing they come
+// back to after a bay. Loaded beside the boot for the same reason the operator
+// is: the hall does not need it to exist.
+let replay = null;
+{
+  const spot = site?.spec.replay || { x: 4.3, z: -3.6 };
+  const [sx, sz] = site ? site.spec.spawn : [LAYOUT.spawn[0], LAYOUT.spawn[2]];
+  ReplayRobot.load(
+    engine.scene,
+    { x: spot.x, y: site ? site.spec.floorY ?? 0 : 0, z: spot.z, yaw: Math.atan2(-(sx - spot.x), -(sz - spot.z)) },
+    { world },
+  )
+    .then((r) => {
+      replay = r;
+      r.setIdle(logger.archive.length);
+      // A physical button on its console, like START on a bay: walk up, press.
+      // This one performs in place -- the visitor is standing here, not at the
+      // bay -- with the props brought into the robot's frame as ghosts.
+      world.addButton(r.button, {
+        label: 'replay_humanoid',
+        radius: 0.09,
+        travel: 0.014,
+        onPress: () => replayEpisode(null, null, true),
+      });
+    })
+    .catch((e) => console.warn('[replay] g1.glb unavailable -- no replay humanoid', e));
+}
+
+/**
+ * Play an episode back on the humanoid.
+ *
+ * By default the robot walks (well, appears) at the spot the episode was
+ * recorded from and performs it at that bench, with the props it touched
+ * shown as ghosts exactly where they were. `inPlace` keeps it on its lobby
+ * column instead and brings the props to it. Pressing while it is running
+ * stops it.
+ *
+ * @param {string|null} id a specific episode, else the latest
+ * @param {object|null} station restrict "latest" to runs recorded at this bay
+ * @param {boolean} inPlace perform on the lobby column
+ */
+function replayEpisode(id = null, station = null, inPlace = false) {
+  if (!replay) {
+    hud.toast('재현 로봇이 아직 준비되지 않았습니다', 'warn', 'HUMANOID REPLAY · LOADING');
+    return true;
+  }
+  if (replay.busy && !id) {
+    replay.stop();
+    hud.toast('재현 중지', 'info', 'HUMANOID REPLAY · STOPPED');
+    return true;
+  }
+  let ep;
+  if (id) ep = logger.archive.find((e) => e.id === id);
+  else if (station) ep = logger.archive.filter((e) => e.task === station.spec.id).at(-1);
+  else ep = logger.archive.at(-1);
+  if (!ep) {
+    hud.toast(
+      station ? '이 베이에서 기록된 시행이 없습니다' : '재현할 기록이 없습니다',
+      'warn',
+      station ? `${station.spec.title} · START로 한 번 수행하십시오` : '임무를 하나 완료하십시오',
+    );
+    return true;
+  }
+  if (!replay.play(ep, { inPlace })) {
+    hud.toast('이 기록에는 로봇 관절 데이터가 없습니다', 'warn', 'NO ROBOT DOF IN EPISODE');
+    return true;
+  }
+  hud.toast(
+    inPlace ? '휴머노이드 재현 시작' : '휴머노이드가 작업 위치에 섭니다',
+    'info',
+    inPlace
+      ? `${ep.title} · ${ep.frames.length} FRAMES · ${ep.duration.toFixed(1)}s`
+      : `${ep.title} · ${ep.duration.toFixed(1)}s · 한 걸음 물러서세요`,
+  );
+  return true;
+}
+
 const tasks = new TaskEngine({ world, logger, factory, hud, audio });
 
 // Station props are built into rotated groups, so their world matrices have to
 // be current before any grabbable is re-parented into world space.
 engine.scene.updateMatrixWorld(true);
 TASKS.forEach((spec, i) => tasks.register(spec, factory.stations[i]));
+// Nomenclature on the issued kit, before the merge folds the crates together.
+console.info(`[markings] ${applyMarkings(engine.scene)} stencils`);
 engine.scene.updateMatrixWorld(true);
 
 // Round the machined edges before anything is merged: after the merge every
@@ -253,7 +419,7 @@ if (REAL) {
 // see exactly what must be left alone.
 {
   const exposed = collectExposed(engine.scene);
-  const stationBits = factory.stations.flatMap((s) => [s.lamp, s.halo, s.startBtn]);
+  const stationBits = factory.stations.flatMap((s) => [s.lamp, s.halo, s.startBtn, s.replayBtn]);
   const keep = collectProtected(world, [...exposed, ...stationBits, panel.frame]);
   let before = 0;
   let after = 0;
@@ -331,9 +497,17 @@ if (REAL) {
   }
   console.info(`[realism] ${dressed} materials dressed, ${lights} lights tuned, ` +
     `${contactShadows.entries.length} contact shadows`);
+
+  // Screen-space ambient occlusion on the monitor. Never in the headset (see
+  // Engine.enablePostFX); `?ao=0` turns it off on a weak desktop GPU.
+  if (new URLSearchParams(location.search).get('ao') !== '0') {
+    engine.enablePostFX({ ao: true }).catch((e) => console.warn('[realism] post-processing unavailable', e));
+  }
 }
 
-// Every bay gets a physical START button on its pedestal.
+// Every bay gets a physical START button on its pedestal -- and a REPLAY
+// button under it that brings the humanoid to this bay's work point to
+// perform the last run recorded here, at the bench it was recorded at.
 factory.stations.forEach((st) => {
   world.addButton(st.startBtn, {
     label: 'start_' + st.id,
@@ -344,6 +518,13 @@ factory.stations.forEach((st) => {
       hud.hideResult();
       tasks.start(st);
     },
+  });
+  world.addButton(st.replayBtn, {
+    label: 'replay_' + st.id,
+    radius: 0.06,
+    travel: 0.01,
+    axis: new THREE.Vector3(0, 0, -1),
+    onPress: () => replayEpisode(null, st),
   });
 });
 
@@ -385,7 +566,10 @@ const SLOT = {
 
 function exportDataset() {
   if (logger.download()) {
-    hud.toast('데이터셋 저장됨', 'info', `${logger.archive.length} EPISODES · JSONL`);
+    const { written, excluded } = logger.lastExport;
+    hud.toast('데이터셋 저장됨', 'info', `${written} EPISODES · JSONL${excluded ? ` · ${excluded} EXCLUDED (QC X)` : ''}`);
+  } else if (logger.archive.length) {
+    hud.toast('내보낼 에피소드가 없습니다', 'warn', '모든 기록이 QC X · 너무 짧거나 손 추적 없음');
   } else {
     hud.toast('기록된 에피소드가 없습니다', 'warn');
   }
@@ -425,18 +609,36 @@ const datasetPanel = new DatasetPanel({
     openPanel('annotate', true);
   },
   onExport: exportDataset,
+  onReplay: (id) => replayEpisode(id),
   onToast: (m, k, s) => hud.toast(m, k, s),
 });
 const cameraPanel = new CameraPanel({ multicam, logger, store: annotations });
 const wristMenu = new WristMenu({
   logger,
   store: annotations,
-  onPick: (id) => (id === 'recenter' ? spatial.recenter() : openPanel(id)),
+  canStart: () => !tasks.active && !tasks.mirrored && !!armedStation,
+  onPick: (id) => {
+    if (id === 'recenter') return spatial.recenter();
+    if (id === 'start') return tryStartNearby();
+    if (id === 'abort') return abortTask();
+    if (id === 'replay') return replayEpisode();
+    if (id === 'next') return goToNextBay();
+    if (id === 'peer') return goToPeer();
+    if (id === 'voice') return toggleVoice();
+    if (id === 'turn') return setTurnMode(view.turn === 'snap' ? 'smooth' : 'snap');
+    if (id === 'eye_up') return setEyeOffset(view.eyeOffset + EYE_STEP);
+    if (id === 'eye_down') return setEyeOffset(view.eyeOffset - EYE_STEP);
+    return openPanel(id);
+  },
 });
 
 for (const p of [capturePanel, annotatePanel, datasetPanel, cameraPanel, keyboard, wristMenu]) {
   spatial.add(p);
 }
+// The windows are painted at a fraction of their design resolution in a
+// headset (`panelPx` in the profile): the profile's own listener runs first,
+// so `active` is already the headset's by the time this reads it.
+engine.on('modechange', (m) => spatial.setPixelScale(m === 'xr' ? questProfile.active?.panelPx ?? 0.5 : 1));
 
 // A field taking focus summons the keyboard under the window it belongs to,
 // tilted back like something lying on a desk.
@@ -514,7 +716,497 @@ tasks.onEpisode = (ep, spec) => {
   annotatePanel.setEpisode(ann, { play: true });
   openPanel('annotate', true);
   hud.toast('라벨링 대기', 'info', `${ann.segments.length} SEGMENTS PROPOSED`);
+  // ...and the lobby humanoid lights up: there is a new run to play back.
+  replay?.setIdle(logger.archive.length, true);
 };
+
+// The bay's signage shows the result. It is the only place a headset can read
+// it -- the DOM card is for the monitor -- and it stays until the operator
+// walks off or presses START again.
+tasks.onResult = (r, station) => {
+  panel.attachTo(station);
+  panel.showResult(r.spec, r);
+  stepCard.flashResult(r);
+};
+
+/* ================================================================== */
+/* party: two operators, one hall                                      */
+/* ================================================================== */
+//
+// Everyone who opens the same address (same `?room=`) shares the hall: hands,
+// held objects, snaps, presses, and whichever task is running. The relay is
+// part of the dev/preview server; `?party=0` runs alone.
+
+const query = new URLSearchParams(location.search);
+const partyOn = query.get('party') !== '0';
+// A five-digit session code on the address joins by code instead of by room
+// name: that is how a headset and a monitor find each other without anyone
+// typing a room name into a headset.
+const sessionCode = /^\d{5}$/.test(query.get('code') || '') ? query.get('code') : null;
+const party = new Party({
+  room: (query.get('room') || 'main').slice(0, 40),
+  name: (query.get('name') || `OP-${Math.floor(10 + Math.random() * 90)}`).slice(0, 24),
+  mode: 'desktop',
+  code: sessionCode,
+});
+// Voice rides the same relay for signalling and comes out of each peer's
+// avatar. `headOf` is looked up late: the party is built just below.
+const voice = new Voice({
+  party,
+  engine,
+  headOf: (id) => net.headOf(id),
+  toast: (m, k, s) => hud.toast(m, k, s),
+});
+const net = new Multiplayer({ engine, hands, world, tasks, factory, panel, hud, party, voice });
+// The monitor next to the headset: same room, no hands, the picture drawn
+// from whoever is wearing the visor. `?spectate=1` opens straight into it.
+const spectator = new Spectator({ engine, net, hands, desktop, hud });
+// Same walk mask as the boom. This used to be set up in the site block above,
+// which runs before this line: a `const` read before its declaration throws,
+// the module died on the boot card, and neither entry button did anything.
+if (site) spectator.setWalkable((x, z) => site.walkable(x, z));
+const spectateOnLoad = partyOn && query.get('spectate') === '1';
+
+// When this page is framed by the platform's collection console, stream a
+// compact live snapshot up to it. No-op when opened directly.
+const monitorBridge = new MonitorBridge({
+  engine,
+  logger,
+  tasks,
+  hands,
+  net,
+  spectator,
+  name: (query.get('name') || '').slice(0, 24),
+});
+monitorBridge.start();
+
+/* ---- the boot card's session line ---------------------------------- */
+const bootParty = document.getElementById('boot-party');
+const bootPartyText = document.getElementById('boot-party-text');
+const bootRoom = document.getElementById('boot-room');
+const bootVoice = document.getElementById('boot-voice');
+const mlPeers = document.getElementById('ml-peers');
+if (bootRoom) bootRoom.value = party.room === 'main' ? '' : party.room;
+
+function refreshBootParty() {
+  if (!bootPartyText) return;
+  if (!partyOn) {
+    bootPartyText.textContent = '협업 세션 꺼짐 (?party=0)';
+    bootParty?.classList.add('bp-off');
+    return;
+  }
+  if (party.denied) {
+    bootPartyText.innerHTML = `<b>인증코드 ${sessionCode}</b> 가 맞지 않거나 만료됐습니다 · 코드를 다시 확인하세요`;
+    bootParty?.classList.add('bp-off');
+    return;
+  }
+  if (!party.connected) {
+    bootPartyText.textContent = sessionCode ? `세션 ${sessionCode} 연결 중…` : '협업 세션 연결 중…';
+    return;
+  }
+  const who = net.describe();
+  const rtt = party.rtt === null ? '' : ` · ${Math.round(party.rtt * 1000)} ms`;
+  const where = party.code ? `세션 <b>${party.code}</b>` : `방 <b>${party.room}</b>`;
+  bootPartyText.innerHTML =
+    `${where} · 접속 <b>${net.count + 1}명</b>` +
+    (who ? ` · ${who}` : party.code ? ' · 다른 기기에서 이 코드를 넣으면 함께 들어옵니다' : ' · 같은 주소로 들어오면 함께 작업합니다') +
+    rtt;
+  renderSessionCode();
+  updateBootButtons();
+}
+
+/**
+ * Which button is lit, decided in one place from three facts: is this browser
+ * a headset, is somebody already in a headset, is this a code session.
+ *
+ *   headset      -> VR. Always. A headset that spectates is a headset wasted,
+ *                   so the spectate button is not even shown there.
+ *   PC + headset -> spectate, and in a code session it happens by itself:
+ *                   the PC made the session to watch it.
+ *   PC alone     -> desktop.
+ */
+let hasVR = null; // unknown until supportsVR answers
+function updateBootButtons() {
+  const vr = net.present.find((p) => p.mode === 'vr') || null;
+  const headset = hasVR === true;
+  btnVR?.classList.toggle('primary', headset);
+  btnSpectate?.classList.toggle('primary', !headset && (!!vr || (!!sessionCode && hasVR === false)));
+  btnDesktop?.classList.toggle('primary', !headset && !vr && !(sessionCode && hasVR === false));
+  if (btnSpectate) btnSpectate.hidden = headset;
+  if (spectateStatus) {
+    spectateStatus.textContent = vr
+      ? `${vr.name} 헤드셋 작업 중 · 그 시점을 이 화면에서`
+      : sessionCode
+        ? '헤드셋이 이 코드로 VR에 들어오면 자동으로 그 시점을 봅니다'
+        : '헤드셋 사용자의 시점을 이 화면에서 · 손 없음';
+  }
+  // The PC that made the session is the monitor. The moment the headset is
+  // in, the boot card gets out of the way -- no click at a screen nobody is
+  // sitting at.
+  if (vr && sessionCode && hasVR === false && !spectator.enabled && !boot.classList.contains('hidden')) {
+    enterSpectate();
+    spectator.watch(vr.id);
+  }
+}
+net.onPeersChange = () => {
+  refreshBootParty();
+  // The mission board lists who else is in the hall, with a way to get to them.
+  if (!mlPeers) return;
+  const peers = net.present;
+  mlPeers.classList.toggle('hidden', !peers.length);
+  mlPeers.replaceChildren();
+  if (!peers.length) return;
+  const b = document.createElement('b');
+  b.textContent = 'PARTY';
+  mlPeers.append(b);
+  for (const p of peers) {
+    const btn = document.createElement('button');
+    btn.textContent = `${p.name} 옆으로`;
+    btn.onclick = () => {
+      hud.toggleList(false);
+      desktop.lock();
+      goToPeer(p);
+    };
+    mlPeers.append(btn);
+  }
+};
+party.on('welcome', refreshBootParty).on('disconnect', refreshBootParty);
+party.on('denied', () => {
+  refreshBootParty();
+  // In the hall already (the relay was restarted under us, say): the boot
+  // card is gone, so say it where the operator is looking.
+  if (boot.classList.contains('hidden')) {
+    hud.toast(`세션 코드 ${sessionCode} 가 더 이상 유효하지 않습니다`, 'bad', '새로고침 후 접속 링크를 다시 만드세요');
+  }
+});
+
+/* ---- pairing by code ------------------------------------------------- */
+//
+// One side presses "접속 링크 만들기": the relay issues a five-digit code, this
+// page moves into the room behind it, and the plain address goes on the
+// clipboard. The other side opens that address and types the code. Either
+// side can then be the headset; the other watches.
+const bootMake = document.getElementById('boot-make');
+const bootMakeText = document.getElementById('boot-make-text');
+const bootPair = document.getElementById('boot-pair');
+const bootCodeIn = /** @type {HTMLInputElement|null} */ (document.getElementById('boot-code'));
+const bootCodeText = document.getElementById('boot-code-text');
+const sessionChip = document.getElementById('session-code');
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+/**
+ * Where the other device should open this page. The headset types this into
+ * its own browser, so it is kept as short as it can be: the origin and
+ * nothing else -- the code box is already the first thing a headset sees --
+ * and `localhost` is swapped for a LAN address the relay reported, since
+ * the headset's localhost is the headset.
+ */
+const isPublicHost = (h) => h.endsWith('.ts.net');
+const watchLink = () => {
+  // Already on the funnel address: that is the link.
+  if (isPublicHost(location.hostname)) return location.origin + '/';
+  // The relay knows the funnel even when this page was opened as localhost.
+  if (party.publicUrl) return party.publicUrl.replace(/\/?$/, '/');
+  // No funnel: a LAN address, for a headset on the same Wi-Fi (self-signed
+  // HTTPS, dev:quest) -- the fallback, not the plan.
+  const u = new URL(location.origin + '/');
+  if (LOOPBACK.has(u.hostname) && party.hosts[0]) u.hostname = party.hosts[0];
+  return u.toString();
+};
+/** True when nothing but this machine could open the address as it stands. */
+const linkIsLocalOnly = () => LOOPBACK.has(location.hostname) && !party.publicUrl && !party.hosts[0];
+/** True when the link is the public one a headset anywhere can open. */
+const linkIsPublic = () => isPublicHost(location.hostname) || !!party.publicUrl;
+const shortLink = (url) => url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+const copyText = async (text) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+function renderSessionCode() {
+  const code = party.code;
+  if (bootMakeText) {
+    if (code) {
+      const link = watchLink();
+      const scheme = link.startsWith('https') ? 'https://' : 'http://';
+      let note = '';
+      if (linkIsPublic()) {
+        note = ' <span class="bp-alt">· Tailscale Funnel · 어디서든 열립니다</span>';
+      } else if (linkIsLocalOnly()) {
+        note = ' <span class="bp-bad">· 이 주소는 이 PC에서만 열립니다 — <code>tailscale funnel 5173</code> 후 npm run dev:funnel</span>';
+      } else {
+        // A LAN address only: same Wi-Fi, self-signed certificate.
+        const others = LOOPBACK.has(location.hostname)
+          ? party.hosts.slice(1).map((h) => `${h}${location.port ? ':' + location.port : ''}`)
+          : [];
+        note =
+          ' <span class="bp-bad">· Funnel이 감지되지 않아 LAN 주소입니다 (같은 Wi-Fi · 인증서 경고) — 어디서든 열리게 하려면 <code>tailscale funnel 5173</code></span>' +
+          (others.length ? ` <span class="bp-alt">· 다른 주소: ${others.join(' · ')}</span>` : '');
+      }
+      bootMakeText.innerHTML =
+        `헤드셋 브라우저에서 <b class="bp-link">${scheme}${shortLink(link)}</b> 열고 인증코드 <span class="bp-code">${code}</span>` + note;
+    } else {
+      bootMakeText.textContent = '이 PC에 세션을 열고 5자리 인증코드를 받습니다 · 헤드셋은 자기 브라우저로 들어옵니다';
+    }
+  }
+  if (bootMake) bootMake.textContent = code ? '접속 링크 복사' : '접속 링크 만들기';
+  if (sessionChip) {
+    sessionChip.classList.toggle('hidden', !code);
+    const b = sessionChip.querySelector('b');
+    if (b) b.textContent = code || '—';
+  }
+}
+bootMake?.addEventListener('click', async () => {
+  if (party.code) {
+    const ok = await copyText(watchLink());
+    hud.toast(ok ? '접속 링크 복사됨' : '접속 링크', 'ok', `코드 ${party.code} · ${watchLink().replace(/^https?:\/\//, '').slice(0, 36)}`);
+    if (!ok) prompt(`접속 링크 · 인증코드 ${party.code}`, watchLink());
+    return;
+  }
+  if (!party.connected) {
+    hud.toast('릴레이에 연결되지 않았습니다', 'warn');
+    return;
+  }
+  bootMake.disabled = true;
+  party.requestCode();
+});
+party.on('code', async (m) => {
+  if (!m.code) {
+    if (bootMake) bootMake.disabled = false;
+    hud.toast('코드를 받지 못했습니다', 'bad');
+    return;
+  }
+  // Already in a coded room: the relay just repeated the code. Otherwise the
+  // room behind the new code is a reload away, with the link on the clipboard
+  // and the code on the address so the boot card shows it on the far side.
+  if (sessionCode === m.code) {
+    renderSessionCode();
+    return;
+  }
+  await copyText(watchLink());
+  const u = new URL(location.href);
+  u.searchParams.delete('room');
+  u.searchParams.set('code', m.code);
+  location.href = u.toString();
+});
+document.getElementById('boot-enter')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const code = (bootCodeIn?.value || '').replace(/\D/g, '');
+  if (code.length !== 5) {
+    if (bootCodeText) bootCodeText.innerHTML = '<span class="bp-bad">숫자 5자리를 넣으세요</span>';
+    bootCodeIn?.focus();
+    return;
+  }
+  if (code === sessionCode && party.connected) return; // already here
+  const u = new URL(location.href);
+  for (const k of ['room', 'watch', 'spectate']) u.searchParams.delete(k);
+  u.searchParams.set('code', code);
+  location.href = u.toString();
+});
+bootCodeIn?.addEventListener('keydown', (e) => e.stopPropagation());
+/** The code box is the thing: on the headset always, on a PC when the link said so. */
+function wantCode() {
+  if (sessionCode) return;
+  bootPair?.classList.add('pair-want');
+  if (bootCodeText) bootCodeText.textContent = 'PC 화면의 인증코드 5자리를 넣으세요';
+  setTimeout(() => bootCodeIn?.focus(), 50);
+}
+if (query.get('watch') === '1') wantCode();
+if (sessionCode && bootCodeIn) bootCodeIn.value = sessionCode;
+if (party.denied) refreshBootParty();
+renderSessionCode();
+const bootTicker = setInterval(() => {
+  if (boot.classList.contains('hidden')) clearInterval(bootTicker);
+  else refreshBootParty();
+}, 2000);
+
+// Joining a different room is a reload with the name in the URL: the world is
+// rebuilt from scratch either way, and the address is then the invitation.
+const roomUrl = (room) => {
+  const u = new URL(location.href);
+  if (room && room !== 'main') u.searchParams.set('room', room);
+  else u.searchParams.delete('room');
+  u.searchParams.delete('name');
+  u.searchParams.delete('code'); // a named room, not the coded one
+  u.searchParams.delete('watch');
+  return u.toString();
+};
+document.getElementById('boot-join')?.addEventListener('click', () => {
+  const room = (bootRoom?.value || '').trim().replace(/[^\w가-힣-]/g, '').slice(0, 24);
+  if ((room || 'main') === party.room) return;
+  location.href = roomUrl(room);
+});
+bootRoom?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('boot-join')?.click();
+  e.stopPropagation();
+});
+document.getElementById('boot-copy')?.addEventListener('click', async () => {
+  const url = roomUrl(party.room);
+  try {
+    await navigator.clipboard.writeText(url);
+    hud.toast('초대 링크 복사됨', 'ok', url.replace(/^https?:\/\//, '').slice(0, 40));
+  } catch {
+    prompt('초대 링크', url);
+  }
+});
+// This session's address with `spectate=1` -- by code if that is how we got
+// here, by room otherwise: paste it into the monitor's browser and it opens
+// on the headset's view without anyone touching the boot card.
+document.getElementById('boot-copy-watch')?.addEventListener('click', async () => {
+  const u = new URL(location.href);
+  u.searchParams.delete('name');
+  u.searchParams.delete('watch');
+  if (party.code) {
+    u.searchParams.delete('room');
+    u.searchParams.set('code', party.code);
+  }
+  u.searchParams.set('spectate', '1');
+  const url = u.toString();
+  try {
+    await navigator.clipboard.writeText(url);
+    hud.toast('관전 링크 복사됨', 'ok', url.replace(/^https?:\/\//, '').slice(0, 40));
+  } catch {
+    prompt('관전 링크', url);
+  }
+});
+
+if (partyOn) party.connect();
+refreshBootParty();
+engine.on('modechange', (m) => {
+  if (spectator.enabled) return;
+  party.setMode(m === 'xr' ? 'vr' : 'desktop');
+});
+
+/* ================================================================== */
+/* view settings: eye height, turn style                               */
+/* ================================================================== */
+//
+// The hall is built around a 1.62 m eye and benches at 0.92 m. That is a
+// tall operator, and someone who is not one spends the session looking down
+// on their own work. The eye can be brought down (or up) and the setting
+// kept between visits: on a monitor it moves the camera, in a headset it
+// moves the floor, and either way the robot bends its knees to match.
+//
+// The right stick used to snap the view round in 30-degree steps. Snap is
+// the textbook comfort choice and it reads as a stutter to anyone who is not
+// prone to sickness, so smooth turning is the default now, with the vignette
+// closing while it turns; `?turn=snap` or the A button switches back.
+
+const EYE_MIN = -0.45;
+const EYE_MAX = 0.25;
+const EYE_STEP = 0.05;
+const view = (() => {
+  const s = { eyeOffset: 0, turn: 'smooth', hand: 'right' };
+  try {
+    Object.assign(s, JSON.parse(localStorage.getItem('aaf.view') || '{}'));
+  } catch {
+    /* no saved view */
+  }
+  const q = query.get('turn');
+  if (q === 'snap' || q === 'smooth') s.turn = q;
+  s.eyeOffset = THREE.MathUtils.clamp(Number(s.eyeOffset) || 0, EYE_MIN, EYE_MAX);
+  if (s.turn !== 'snap') s.turn = 'smooth';
+  const qh = query.get('hand');
+  if (qh === 'left' || qh === 'right') s.hand = qh;
+  if (s.hand !== 'left') s.hand = 'right';
+  return s;
+})();
+function saveView() {
+  try {
+    localStorage.setItem('aaf.view', JSON.stringify(view));
+  } catch {
+    /* private mode */
+  }
+}
+function setEyeOffset(v, quiet = false) {
+  view.eyeOffset = Math.round(THREE.MathUtils.clamp(v, EYE_MIN, EYE_MAX) * 100) / 100;
+  desktop.eyeOffset = view.eyeOffset;
+  saveView();
+  if (quiet) return;
+  const cm = Math.round(view.eyeOffset * 100);
+  hud.toast(
+    `시점 높이 ${(TUNING.eyeHeight + view.eyeOffset).toFixed(2)} m`,
+    'info',
+    `${cm >= 0 ? '+' : ''}${cm} cm · [ ] 조절 · \\ 초기화 · VR: X↓ Y↑`,
+  );
+}
+function setTurnMode(mode, quiet = false) {
+  view.turn = mode === 'snap' ? 'snap' : 'smooth';
+  saveView();
+  turnVel = 0;
+  if (!quiet) {
+    hud.toast(
+      view.turn === 'snap' ? '회전: 스냅 30°' : '회전: 부드럽게',
+      'info',
+      view.turn === 'snap' ? 'SNAP TURN · A 버튼으로 전환' : 'SMOOTH TURN · A 버튼으로 전환',
+    );
+  }
+}
+/**
+ * Which hand walks and which hand turns and teleports. The default puts the
+ * walk on the left stick and the turn on the right, which is every VR title's
+ * default and wrong for roughly one visitor in ten. Swapping is a role swap,
+ * not a button swap: the face buttons keep their letters, because the toasts
+ * name them.
+ */
+function setHandedness(hand, quiet = false) {
+  view.hand = hand === 'left' ? 'left' : 'right';
+  saveView();
+  if (!quiet) {
+    hud.toast(
+      view.hand === 'left' ? '왼손잡이 조작' : '오른손잡이 조작',
+      'info',
+      view.hand === 'left' ? '왼쪽: 회전·텔레포트 / 오른쪽: 이동' : '왼쪽: 이동 / 오른쪽: 회전·텔레포트',
+    );
+  }
+}
+/** The role a physical controller plays under the current handedness. */
+const stickRole = (handedness) =>
+  view.hand === 'left' ? (handedness === 'left' ? 'right' : 'left') : handedness;
+setEyeOffset(view.eyeOffset, true);
+
+/** Mic on if it is off; otherwise a mute toggle. One key, one wrist button. */
+function toggleVoice() {
+  if (!voice.enabled) voice.enable();
+  else voice.toggleMute();
+}
+
+/**
+ * Walk over to a peer: a step in front of them, facing them. In a headset the
+ * *head* is put on the spot, not the rig origin -- the person may be standing
+ * a metre off the centre of their guardian -- and the rig is turned about the
+ * head so they end up looking at their colleague.
+ */
+function goToPeer(peer = null) {
+  peer = peer || net.nextPeer();
+  if (!peer) {
+    hud.toast('방에 동료가 없습니다', 'warn', 'PARTY · ALONE');
+    return;
+  }
+  const spot = net.standBeside(peer, walkTest);
+  if (!spot) {
+    hud.toast(`${peer.name} 옆에 설 자리가 없습니다`, 'warn');
+    return;
+  }
+  if (engine.mode === 'xr') {
+    const head = engine.headPosition(_walkHead);
+    const rig = engine.rig.position;
+    rig.x = spot.x - (head.x - rig.x);
+    rig.z = spot.z - (head.z - rig.z);
+    engine.camera.updateWorldMatrix(true, false);
+    engine.headPosition(_walkHead);
+    engine.camera.getWorldQuaternion(_moveQ);
+    _moveF.set(0, 0, -1).applyQuaternion(_moveQ).setY(0).normalize();
+    const cur = Math.atan2(-_moveF.x, -_moveF.z);
+    const want = Math.atan2(-(spot.faceX - _walkHead.x), -(spot.faceZ - _walkHead.z));
+    snapTurn(want - cur);
+  } else {
+    desktop.teleport(spot.x, spot.z, spot.faceX, spot.faceZ);
+  }
+  hud.toast(`${peer.name} 옆으로 이동`, 'info', 'GO TO PEER · P');
+}
 
 /* ================================================================== */
 /* navigation                                                          */
@@ -523,10 +1215,46 @@ tasks.onEpisode = (ep, spec) => {
 function goToStation(st) {
   if (!st) return;
   if (engine.mode === 'xr') {
-    engine.rig.position.set(st.standPoint.x, 0, st.standPoint.z);
+    // The head goes on the stand point, not the rig origin, and the operator
+    // arrives facing the bench -- the same arithmetic as walking to a peer.
+    const head = engine.headPosition(_walkHead);
+    const rig = engine.rig.position;
+    rig.x = st.standPoint.x - (head.x - rig.x);
+    rig.z = st.standPoint.z - (head.z - rig.z);
+    engine.camera.updateWorldMatrix(true, false);
+    engine.headPosition(_walkHead);
+    engine.camera.getWorldQuaternion(_moveQ);
+    _moveF.set(0, 0, -1).applyQuaternion(_moveQ).setY(0).normalize();
+    const cur = Math.atan2(-_moveF.x, -_moveF.z);
+    const want = Math.atan2(-(st.position.x - _walkHead.x), -(st.position.z - _walkHead.z));
+    snapTurn(want - cur);
     return;
   }
   desktop.teleport(st.standPoint.x, st.standPoint.z, st.position.x, st.position.z);
+}
+
+/** The first bay not yet cleared (bay 01 once they all are), and face it. */
+function goToNextBay() {
+  const list = factory.stations;
+  let i = list.findIndex((s) => !s.cleared);
+  if (i < 0) i = 0;
+  const st = list[i];
+  if (!st) return;
+  goToStation(st);
+  hud.toast(`${st.spec.title} 베이로 이동`, 'info', st.cleared ? 'ALL CLEARED · BAY 01' : `NEXT · BAY ${String(st.spec.index).padStart(2, '0')}`);
+}
+
+/**
+ * Abandon the run in progress. The recording is kept and, if it is long
+ * enough to be a demonstration of anything, goes to the annotation bench like
+ * a finished one; the bay's signage stops mid-step and is cleared.
+ */
+function abortTask() {
+  if (!tasks.active) return false;
+  tasks.abort();
+  panel.hide();
+  hud.toast('임무 중단', 'warn', 'ABORTED · 기록은 라벨링 창에 보존');
+  return true;
 }
 
 /* ================================================================== */
@@ -546,6 +1274,7 @@ desktop.on('keypress', (code) => {
         desktop.lock();
         return;
       }
+      if (spectator.enabled) break; // no hands, no tasks
       tryStartNearby();
       break;
     case 'Tab': {
@@ -567,17 +1296,33 @@ desktop.on('keypress', (code) => {
       }
       break;
     case 'KeyQ':
-      if (tasks.active) {
-        tasks.abort();
-        hud.toast('임무 중단', 'warn');
-      }
+      abortTask();
       break;
     case 'KeyM':
       audio.muted = !audio.muted;
       hud.toast(audio.muted ? '음소거' : '음향 ON', 'info');
       break;
     case 'KeyV':
-      setThirdPerson(!thirdPerson.enabled);
+      if (spectator.enabled) spectateKey('KeyV');
+      else setThirdPerson(!thirdPerson.enabled);
+      break;
+    /* ---- view --------------------------------------------------------- */
+    case 'BracketLeft':
+      setEyeOffset(view.eyeOffset - EYE_STEP);
+      break;
+    case 'BracketRight':
+      setEyeOffset(view.eyeOffset + EYE_STEP);
+      break;
+    case 'Backslash':
+      setEyeOffset(0);
+      break;
+    /* ---- party ---------------------------------------------------- */
+    case 'KeyP':
+      if (spectator.enabled) spectateKey('KeyP');
+      else goToPeer();
+      break;
+    case 'KeyT':
+      toggleVoice();
       break;
     case 'KeyG':
       desktop.freeMove = !desktop.freeMove;
@@ -606,6 +1351,9 @@ desktop.on('keypress', (code) => {
       break;
     case 'KeyU':
       spatial.openPanels.forEach((p) => p.close());
+      break;
+    case 'KeyJ':
+      replayEpisode();
       break;
     case 'KeyK': {
       const on = scope.toggle();
@@ -679,7 +1427,70 @@ document.getElementById('btn-reset-all').onclick = () => {
 /* XR locomotion (thumbsticks)                                         */
 /* ================================================================== */
 
-let snapTurnCool = 0;
+// Stick deadzone and the deflection at which a snap turn fires. The turn is
+// latched: the stick has to come back inside `SNAP_RELEASE` before it will fire
+// again, so holding it over turns you once, not once every 0.3 s until you let
+// go -- which is what a cooldown does, and which is how a first-time visitor
+// ends up facing the wrong way with no idea what happened.
+const STICK_DEAD = 0.15;
+const SNAP_FIRE = 0.7;
+const SNAP_RELEASE = 0.4;
+const SNAP_ANGLE = Math.PI / 6;
+let snapArmed = true;
+// Smooth turning: deadzone, full-deflection rate, and the response curve
+// between them. The angular velocity is eased rather than switched so a turn
+// starts and stops as a movement, not a jolt; the vignette narrows with it.
+const TURN_DEAD = 0.22;
+const TURN_RATE = THREE.MathUtils.degToRad(115);
+let turnVel = 0;
+// controller face buttons, edge-detected per hand: X/Y (left) move the eye,
+// A (right) flips the turn style, B (right) resets the eye
+const _btnPrev = { left: [false, false], right: [false, false] };
+// Right B held this long during a run abandons it; a tap keeps its old job.
+const ABORT_HOLD_S = 0.7;
+let bHold = 0;
+let bFired = false;
+
+const _turnHead = new THREE.Vector3();
+/**
+ * Turn the rig about the vertical axis through the *head*, not the rig origin.
+ *
+ * In a headset the two are different points: someone who has physically
+ * stepped a metre across their guardian is a metre from the rig origin, and a
+ * snap turn about that origin swings them through an arc -- the room slides
+ * sideways as well as turning, which is exactly the vection a snap turn exists
+ * to avoid. Rotating about the head keeps the floor under their feet.
+ */
+function turnAbout(angle) {
+  const rig = engine.rig;
+  const head = engine.headPosition(_turnHead);
+  const dx = rig.position.x - head.x;
+  const dz = rig.position.z - head.z;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  rig.position.x = head.x + dx * c + dz * s;
+  rig.position.z = head.z - dx * s + dz * c;
+  rig.rotation.y += angle;
+}
+
+/**
+ * A snap is a pivot plus its dressing: the cut is instant, the blink hides it
+ * and the tap confirms it. The smooth turn uses the bare pivot every frame --
+ * a blink per frame there was a black screen for as long as the stick was
+ * held, and the pulse turned into a buzz.
+ */
+function snapTurn(angle) {
+  turnAbout(angle);
+  comfort.blink(0.12);
+  const turning = hands.xrHands.find((h) => h.id === view.hand && h.active);
+  if (turning) hands.pulse(turning, 0.3, 20);
+}
+
+const _moveQ = new THREE.Quaternion();
+const _moveF = new THREE.Vector3();
+const _moveR = new THREE.Vector3();
+const _moveV = new THREE.Vector3();
+
 function xrLocomotion(dt) {
   const session = engine.renderer.xr.getSession();
   if (!session) return;
@@ -689,38 +1500,93 @@ function xrLocomotion(dt) {
   if (spatial.drag) {
     for (const src of session.inputSources) {
       const gp = src.gamepad;
-      if (!gp || gp.axes.length < 4 || src.handedness !== 'right') continue;
+      if (!gp || gp.axes.length < 4 || stickRole(src.handedness) !== 'right') continue;
       if (Math.abs(gp.axes[3]) > 0.2) spatial.pushPull(-gp.axes[3] * dt * 1.8);
     }
     return;
   }
 
   let move = null;
-  let turn = 0;
+  let turnAxis = 0;
   for (const src of session.inputSources) {
     const gp = src.gamepad;
     if (!gp || gp.axes.length < 4) continue;
     const [, , ax, ay] = gp.axes;
-    if (src.handedness === 'left') {
-      if (Math.hypot(ax, ay) > 0.15) move = [ax, ay];
-    } else if (Math.abs(ax) > 0.7) turn = Math.sign(ax);
+    // face buttons (xr-standard: [4] = A/X, [5] = B/Y)
+    const prev = _btnPrev[src.handedness];
+    if (prev && gp.buttons?.length > 5) {
+      const b4 = !!gp.buttons[4]?.pressed;
+      const b5 = !!gp.buttons[5]?.pressed;
+      if (src.handedness === 'left') {
+        if (b4 && !prev[0]) setEyeOffset(view.eyeOffset - EYE_STEP);
+        if (b5 && !prev[1]) setEyeOffset(view.eyeOffset + EYE_STEP);
+      } else {
+        if (b4 && !prev[0]) setTurnMode(view.turn === 'snap' ? 'smooth' : 'snap');
+        // B: a tap resets the eye height; held through ABORT_HOLD_S during a
+        // task it abandons the run. The hold is what keeps a bumped button
+        // from throwing a demonstration away.
+        if (b5 && !prev[1]) {
+          bHold = 0;
+          bFired = false;
+        }
+        if (b5) {
+          bHold += dt;
+          if (!bFired && bHold >= ABORT_HOLD_S && tasks.active) {
+            bFired = true;
+            abortTask();
+            hands.pulse(hands.xrHands.find((h) => h.id === 'right'), 0.9, 160);
+          }
+        } else if (prev[1] && !bFired) setEyeOffset(0);
+      }
+      prev[0] = b4;
+      prev[1] = b5;
+    }
+    if (stickRole(src.handedness) === 'left') {
+      // Analogue: a nudge is a creep, full deflection is a walk. Remapped so
+      // the deadzone edge is zero speed rather than a jump to 15 %.
+      const mag = Math.hypot(ax, ay);
+      if (mag > STICK_DEAD) {
+        const k = Math.min(1, (mag - STICK_DEAD) / (1 - STICK_DEAD));
+        move = [(ax / mag) * k, (ay / mag) * k];
+      }
+    } else {
+      turnAxis = ax;
+      // Forward on the same stick aims a teleport; while it is aiming the
+      // sideways axis is ignored, so leaning the stick to aim does not also
+      // snap the view round.
+      const turnHand = hands.xrHands.find((h) => h.id === (view.hand === 'left' ? 'left' : 'right')) || hands.xrHands[1];
+      teleport.input(ax, ay, turnHand);
+      if (teleport.aiming) turnAxis = 0;
+    }
   }
 
-  snapTurnCool = Math.max(0, snapTurnCool - dt);
-  if (turn && snapTurnCool === 0) {
-    engine.rig.rotation.y -= turn * (Math.PI / 6);
-    snapTurnCool = 0.3;
+  if (view.turn === 'snap') {
+    if (Math.abs(turnAxis) < SNAP_RELEASE) snapArmed = true;
+    else if (snapArmed && Math.abs(turnAxis) > SNAP_FIRE) {
+      snapArmed = false;
+      snapTurn(-Math.sign(turnAxis) * SNAP_ANGLE);
+    }
+  } else {
+    const mag = Math.abs(turnAxis);
+    const k = mag < TURN_DEAD ? 0 : Math.pow((mag - TURN_DEAD) / (1 - TURN_DEAD), 1.6);
+    const want = -Math.sign(turnAxis) * k * TURN_RATE;
+    turnVel += (want - turnVel) * Math.min(1, dt * 14);
+    if (Math.abs(turnVel) > 1e-3) {
+      // the same pivot the snap uses: about the head, so the floor stays put
+      turnAbout(turnVel * dt);
+      comfort.setMoving(true);
+    }
   }
 
   if (move) {
-    const q = engine.camera.getWorldQuaternion(new THREE.Quaternion());
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q).setY(0).normalize();
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q).setY(0).normalize();
-    const v = new THREE.Vector3()
+    engine.camera.getWorldQuaternion(_moveQ);
+    const fwd = _moveF.set(0, 0, -1).applyQuaternion(_moveQ).setY(0).normalize();
+    const right = _moveR.set(1, 0, 0).applyQuaternion(_moveQ).setY(0).normalize();
+    const v = _moveV.set(0, 0, 0)
       .addScaledVector(fwd, -move[1])
       .addScaledVector(right, move[0]);
-    if (v.lengthSq() > 0) {
-      v.normalize();
+    if (v.lengthSq() > 1e-6) {
+      // |v| is the stick deflection, so this is already the speed.
       const step = TUNING.walkSpeed * 0.8 * dt;
       const p = engine.rig.position;
       const px = p.x;
@@ -793,6 +1659,9 @@ let statsMs = 0;
 let statsCalls = 0;
 let statsTris = 0;
 const _head = new THREE.Vector3();
+const _headQ = new THREE.Quaternion();
+let wallSince = 0;
+let wallWarned = false;
 const _rigPos = new THREE.Vector3();
 const _aim = new THREE.Vector3();
 const _subject = new THREE.Vector3();
@@ -801,13 +1670,22 @@ const _rotE = new THREE.Euler(0, 0, 0, 'YXZ');
 let armedStation = null;
 
 engine.add((dt, t) => {
-  if (engine.mode === 'xr') xrLocomotion(dt);
+  if (engine.mode === 'xr') {
+    xrLocomotion(dt);
+    // The eye-height adjustment, as a floor offset. Everything else that moves
+    // the rig writes x and z and leaves y at 0, so it is reasserted here.
+    engine.rig.position.y = view.eyeOffset;
+  }
   else desktop.update(dt);
 
   hands.update(dt);
   // The console gets first refusal on every pointer: a click that lands on a
   // window must not also reach through it into the world behind.
   spatial.update(dt, t);
+  // Peers' hands take their latest poses before the world reads any hand.
+  net.update(dt);
+  // ...and the monitor's camera goes wherever the watched head went.
+  spectator.update(dt);
 
   // desktop-only manipulation aids
   if (engine.mode !== 'xr') {
@@ -835,20 +1713,40 @@ engine.add((dt, t) => {
   // you are actually driving. This runs before anything reads a shoulder off it.
   if (engine.mode !== 'xr') {
     const reach = hands.desktopHand.active ? hands.desktopHand.position : null;
+    // A lowered eye is a bent knee on the robot, so the shoulder the arm
+    // leaves from comes down with the view instead of looming over it.
+    const kneel = THREE.MathUtils.clamp(-view.eyeOffset / (TUNING.eyeHeight - TUNING.crouchEyeHeight), 0, 1);
     operator?.update(
       dt,
       desktop.pitch,
       engine.rig.getWorldPosition(_rigPos),
       reach,
       hands.desktopModel.curl,
-      desktop.crouch,
+      Math.max(desktop.crouch, kneel),
     );
     thirdPerson.update(dt, reach, operator ? operator.headWorld(_subject) : null);
 
     // A boom that has been squeezed against a wall is inside the robot; drop
     // the body rather than render the inside of its own shoulder.
     operator?.setOccluding(thirdPerson.enabled && thirdPerson.tooClose);
+  } else if (operator) {
+    // In a headset the robot is not drawn -- you are inside it -- but it is
+    // still solved, onto both hands, because its joint angles are what the
+    // episode records. Skipping this wrote the rest pose into every VR run.
+    const R = hands.xrHands.find((h) => h.id === 'right') || hands.xrHands[1];
+    const L = hands.xrHands.find((h) => h.id === 'left') || hands.xrHands[0];
+    const grip = (h) => (h?.grab ? 0.85 : 0.25);
+    operator.updateXR(
+      dt,
+      engine.headPosition(_head),
+      engine.headQuaternion(_headQ),
+      R?.active ? R.position : null,
+      L?.active ? L.position : null,
+      grip(R),
+      grip(L),
+    );
   }
+  replay?.update(dt);
 
   world.update(dt);
   tasks.update(dt);
@@ -859,15 +1757,62 @@ engine.add((dt, t) => {
   contactShadows?.update(site ? site.spec.floorY ?? 0 : 0);
   capture.update(dt);
   scope.update(dt);
+  // The guardian is often bigger than the aisle. Someone who walks -- with
+  // their legs -- through a partition is now looking at the inside of the
+  // building, which the stick and the teleport both refuse but the legs
+  // cannot. Close the tunnel hard while the head is in there, and say so once,
+  // so they step back rather than wonder why the office has gone wrong.
+  if (engine.mode === 'xr' && walkTest) {
+    const hp = engine.headPosition(_head);
+    const inWall = !walkTest(hp.x, hp.z);
+    comfort.setBlocked(inWall);
+    if (inWall) {
+      wallSince += dt;
+      if (wallSince > 0.6 && !wallWarned) {
+        wallWarned = true;
+        hud.toast('벽 안입니다', 'warn', '한 걸음 물러서세요 · STEP BACK');
+      }
+    } else {
+      wallSince = 0;
+      wallWarned = false;
+    }
+  }
   comfort.update(dt);
+  teleport.update();
+  questProfile.tick(dt);
+  toast3d.update(dt);
+  // What the headset's step card says: the live step, or the bay you are
+  // standing in, or nothing.
+  if (tasks.active) {
+    const s = tasks.steps[tasks.stepIndex];
+    stepCard.set({
+      kind: 'task',
+      title: tasks.active.spec.title,
+      step: tasks.stepIndex + 1,
+      total: tasks.steps.length,
+      label: s?.label || '',
+      hint: s?.hint || '',
+      time: tasks.time,
+    });
+  } else if (armedStation && !tasks.mirrored) {
+    stepCard.set({
+      kind: 'armed',
+      title: armedStation.spec.title,
+      label: armedStation.cleared ? '다시 하면 숙련 단계' : '받침대의 START를 누르면 시작',
+      hint: armedStation.cleared ? '손목 메뉴 "임무 시작"도 됩니다' : '또는 손목 메뉴 "임무 시작"',
+    });
+  } else stepCard.set(null);
+  stepCard.update(dt);
   multicam.update(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
     ...logger.totals,
     recording: logger.recording,
-    mode: engine.mode === 'xr'
+    mode: (engine.mode === 'xr'
       ? hands.xrHands.some((h) => h.kind === 'hand') ? 'VR · HAND TRACKING' : 'VR · CONTROLLERS'
-      : thirdPerson.enabled ? 'DESKTOP · THIRD PERSON' : 'DESKTOP · MOUSE',
+      : spectator.enabled ? spectator.label
+      : thirdPerson.enabled ? 'DESKTOP · THIRD PERSON' : 'DESKTOP · MOUSE') +
+      (net.count ? ` · PARTY ${net.count + 1}${party.rtt === null ? '' : ` · ${Math.round(party.rtt * 1000)} MS`}` : ''),
   });
 
   /* ---- detail culling ---------------------------------------------- */
@@ -903,7 +1848,9 @@ engine.add((dt, t) => {
   const near = factory.nearest(_head);
   const inRange = near.station && near.dist < TUNING.stationRadius;
 
-  if (!tasks.active) {
+  // While a peer's run is mirrored the signage is theirs; do not walk it off
+  // to whichever bay this operator happens to be standing in.
+  if (!tasks.active && !tasks.mirrored) {
     if (armedStation !== (inRange ? near.station : null)) {
       armedStation?.setState(armedStation.cleared ? 'cleared' : 'idle');
       if (armedStation) {
@@ -947,6 +1894,7 @@ engine.add((dt, t) => {
     } else hud.setCrosshairAt(null);
 
     if (hud.listOpen || hud.resultOpen) hud.setPrompt('');
+    else if (spectator.enabled) hud.setPrompt(spectator.promptHtml());
     else if (tasks.active) {
       hud.setPrompt(
         `<kbd>Q</kbd>중단 &nbsp; <kbd>R</kbd>+마우스 회전 &nbsp; <kbd>휠</kbd>거리 &nbsp; <kbd>Ctrl</kbd>앉기 &nbsp; <kbd>V</kbd>시점 &nbsp; <kbd>Tab</kbd>목록`,
@@ -962,7 +1910,10 @@ engine.add((dt, t) => {
     }
   }
 
-  hud.setStats({ ...logger.stats, recording: logger.recording });
+  // A monitor watching a headset shows that recording growing, not its own
+  // idle counters -- the runner's counts ride in every task report.
+  if (spectator.enabled && net.remoteTask?.stats) hud.setStats({ ...net.remoteTask.stats, recording: true });
+  else hud.setStats({ ...logger.stats, recording: logger.recording });
 
   if (tasks.active) {
     panel.attachTo(tasks.active.station);
@@ -1010,27 +1961,106 @@ const boot = document.getElementById('boot');
 const btnDesktop = document.getElementById('btn-desktop');
 const btnVR = document.getElementById('btn-vr');
 const vrStatus = document.getElementById('vr-status');
+const btnSpectate = document.getElementById('btn-spectate');
+const spectateStatus = document.getElementById('spectate-status');
 
 engine.supportsVR().then((ok) => {
+  // Assets are in by the time this runs, so the download narration above is
+  // finished with; this is the line the operator acts on.
+  bootStatus.seal();
+  hasVR = ok;
   if (ok) {
     btnVR.disabled = false;
-    vrStatus.textContent = 'Quest Browser 감지됨 · 컨트롤러/핸드트래킹';
+    // A headset opened this page in its own browser. Without a code yet the
+    // next thing is to type one; with one, the next thing is the visor.
+    vrStatus.textContent = sessionCode
+      ? `세션 ${sessionCode} · 여기서 VR로 입장하면 PC가 자동으로 관전합니다`
+      : 'Quest Browser 감지됨 · 컨트롤러/핸드트래킹';
+    if (!sessionCode) wantCode();
   } else {
     vrStatus.textContent = 'WebXR 헤드셋 없음 — 데스크톱으로 체험하세요';
   }
+  updateBootButtons();
+  // A monitor opened on the spectate link needs no click: nothing it does
+  // asks for a gesture (no pointer lock, no mic), and the exhibition screen
+  // has no keyboard at it anyway. A headset is never a monitor, whatever the
+  // link said -- it gets the boot card with VR lit.
+  if (spectateOnLoad && !ok && !boot.classList.contains('hidden')) enterSpectate();
 });
 
-function enterHall() {
+function enterHall(withConsole = true) {
   boot.classList.add('hidden');
   hud.show();
   audio.resume();
+  // Inside the click: the audio graph needs a gesture, and so does the mic.
+  voice.resume();
+  if (bootVoice?.checked && partyOn) voice.enable();
   engine.start();
   // The console comes up with the room: the first thing a visitor sees is the
   // rig looking at itself through its own cameras.
+  if (!withConsole) return;
+  hud.toast(`${BRAND.name} 입장`, 'info', `${BRAND.en} · ${site ? '8 BAYS · PANGYO 1F' : 'FALLBACK HANGAR'}`);
   openPanel('capture', true);
   openPanel('cameras', true);
   spatial.recenter();
 }
+
+/**
+ * Watch the room instead of working in it. The windows stay closed: they
+ * would hang around the desktop rig, which is not where the camera is.
+ */
+function enterSpectate() {
+  if (spectator.enabled) return;
+  spectator.setEnabled(true);
+  party.setMode('spectator');
+  operator?.setVisible(false);
+  hud.setSpectator(true);
+  // Until there is somebody to watch the monitor walks the hall itself.
+  desktop.enabled = true;
+  enterHall(false);
+  hud.toast('관전 모드', 'info', 'SPECTATOR · 헤드셋 시점을 이 화면에');
+}
+
+/** Keys that still mean something while the picture belongs to someone else. */
+function spectateKey(code) {
+  switch (code) {
+    case 'KeyV': {
+      const v = spectator.toggleView();
+      hud.toast(v === 'pov' ? '1인칭 · 헤드셋 시점' : '3인칭 · 어깨 너머', 'info', 'SPECTATOR · V');
+      break;
+    }
+    case 'KeyP': {
+      const p = spectator.cycle();
+      if (!p) hud.toast('관전할 동료가 없습니다', 'warn', 'SPECTATOR · ALONE');
+      break;
+    }
+    case 'KeyT':
+      toggleVoice();
+      break;
+    case 'KeyE':
+      hud.hideResult();
+      break;
+    case 'KeyM':
+      audio.muted = !audio.muted;
+      hud.toast(audio.muted ? '음소거' : '음향 ON', 'info');
+      break;
+    case 'Tab': {
+      const open = hud.toggleList();
+      if (open) hud.buildList(TASKS, tasks.records, () => hud.toggleList(false));
+      break;
+    }
+    default:
+      break;
+  }
+}
+// With somebody to watch the desktop controls are off, and so is their key
+// handler; these few keys keep working regardless.
+addEventListener('keydown', (e) => {
+  if (!spectator.enabled || desktop.enabled || e.repeat) return;
+  if (e.target instanceof HTMLInputElement) return;
+  if (e.code === 'Tab') e.preventDefault();
+  spectateKey(e.code);
+});
 
 btnDesktop.onclick = () => {
   desktop.enabled = true;
@@ -1038,6 +2068,8 @@ btnDesktop.onclick = () => {
   desktop.lock();
   hud.toast('작전 개시', 'info', '8개 임무 구역 · 자유 이동');
 };
+
+btnSpectate?.addEventListener('click', enterSpectate);
 
 btnVR.onclick = async () => {
   enterHall();
@@ -1051,30 +2083,88 @@ btnVR.onclick = async () => {
   }
 };
 
+let xrOnboarded = false;
 engine.on('modechange', (m) => {
   hud.setXR(m === 'xr');
   desktop.enabled = m !== 'xr';
   if (m === 'xr') {
-    engine.rig.position.set(0, 0, 5);
+    // The rig is already standing at the spawn the site nominated (or wherever
+    // the desktop walk left it). This used to reset it to (0, 0, 5) -- the
+    // procedural hangar's "five metres back from the hub" -- which in the
+    // office is a point inside a partition, outside the walk mask, facing a
+    // wall. Only the hangar wants that spot.
+    if (!site) engine.rig.position.set(0, 0, 5);
+    // The desktop controls write the rig's yaw every frame and nothing else
+    // does, so before the first desktop frame ever runs the rig faces +Z no
+    // matter what `spawnYaw` says. Hand the yaw over explicitly, so the headset
+    // comes up looking down the aisle the way the desktop preview does.
+    engine.rig.rotation.y = desktop.yaw;
+    snapArmed = true;
     // The rig only knows where the operator is standing once the session has
     // produced a pose, so the windows are re-laid out a beat later.
     setTimeout(() => spatial.recenter(), 500);
+    // The two things a first-time visitor cannot guess, once, a beat apart.
+    if (!xrOnboarded) {
+      xrOnboarded = true;
+      setTimeout(() => hud.toast('왼쪽 스틱 이동 · 오른쪽 스틱 회전 · 앞으로 밀면 텔레포트', 'info', 'MOVE · TURN · TELEPORT'), 1500);
+      setTimeout(() => hud.toast('왼손목을 얼굴 쪽으로 돌리면 메뉴', 'info', '임무 시작 · 중단 · 다음 베이 · 콘솔'), 4800);
+    }
+  } else {
+    // ...and back again: snap turns moved the rig's yaw, and the desktop
+    // controls would otherwise overwrite it with the stale value on the next
+    // frame, wrenching the view round the moment the headset comes off.
+    desktop.yaw = engine.rig.rotation.y;
   }
 });
 
 // Expose a handle for the exhibition operator / debugging.
 window.AAF = {
-  engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall,
+  engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, operator, thirdPerson, setThirdPerson,
   spatial, annotations, multicam, openPanel,
+  // The lobby humanoid arrives from its own async load; read it late.
+  get replay() { return replay; },
+  replayEpisode,
   // Headset tuning and locomotion, reachable from the console: the exhibition
   // machine is a browser with no dev tools open until something is wrong, and
   // forcing a profile or checking where the walk mask says you may stand is
   // exactly what you want to do then.
-  questProfile, comfort,
+  questProfile, comfort, teleport, toast3d, net, party, voice, goToPeer, spectator, enterSpectate, desktop,
+  abortTask, goToNextBay, goToStation, stepCard, tryStartNearby,
+  view, setEyeOffset, setTurnMode, setHandedness,
   walk: {
     test: (x, z) => (walkTest ? walkTest(x, z) : true),
+    // Swap the mask from the console (or a test) without reloading the site.
+    setTest(fn) { walkTest = fn; },
     get bounds() { return walkBounds; },
   },
   panels: { capturePanel, annotatePanel, datasetPanel, cameraPanel, keyboard, wristMenu },
 };
+
+// `?smoke=xr` runs the headset smoke test on boot and leaves its verdict in
+// the document, which is what `npm run test:xr` reads out of a headless
+// browser: there is no headset on the build machine, and the checks are the
+// things that were wrong on a real one. Dev server only -- the file is not in
+// the bundle, so the import is a no-op in a production build.
+if (new URLSearchParams(location.search).get('smoke') === 'xr') {
+  // Built from a variable so the bundler cannot resolve it: a literal path
+  // here got the test compiled into the production bundle, and QuestProfile
+  // split out into a chunk of its own to be shared with it.
+  const smokePath = '/dev/xr-smoke.js';
+  import(/* @vite-ignore */ smokePath)
+    .then((t) => t.run())
+    .then((r) => {
+      const el = document.createElement('pre');
+      el.id = 'smoke-result';
+      el.textContent = JSON.stringify(r);
+      document.body.appendChild(el);
+      document.title = `SMOKE ${r.failed ? 'FAIL' : 'OK'} ${r.passed}/${r.passed + r.failed}`;
+    })
+    .catch((e) => {
+      const el = document.createElement('pre');
+      el.id = 'smoke-result';
+      el.textContent = JSON.stringify({ error: String(e && e.stack || e) });
+      document.body.appendChild(el);
+      document.title = 'SMOKE ERROR';
+    });
+}

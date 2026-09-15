@@ -1,4 +1,4 @@
-import { PRIMITIVES } from '../config.js';
+import { PRIMITIVES, BRAND } from '../config.js';
 
 /**
  * The annotation layer: what turns a recording into a labelled sample.
@@ -61,6 +61,7 @@ export function autoSegments(ep) {
   if (!ep) return [];
   const dur = ep.duration || 0;
   const out = [];
+  const errors = (ep.events || []).filter((e) => e.e === 'error').map((e) => e.ts);
   let open = null;
 
   for (const e of ep.events || []) {
@@ -72,17 +73,37 @@ export function autoSegments(ep) {
         open.t1 = ts;
         out.push(open);
       }
-      open = { t0: ts, t1: ts, primitive: PRIMITIVES.GRASP, object: what, auto: true };
+      open = { t0: ts, t1: ts, primitive: PRIMITIVES.GRASP, object: what, auto: true, alignT0: null };
+      continue;
+    }
+    // The socket refusing the part, or accepting its attitude: from the first
+    // of these until the seat, the hand was aligning, not carrying. That is
+    // the span the `align` primitive names, and it only exists as a label
+    // because the world now measures it.
+    if (open && (name === 'misalign' || name === 'align') && open.alignT0 === null) {
+      open.alignT0 = ts;
       continue;
     }
     if (open && (name === 'release' || name === 'snap' || name === 'extract')) {
-      open.t1 = ts;
-      // What the span really was is decided by how it ended: dropped, seated
-      // into a fixture, or pulled out of one.
-      open.primitive =
-        name === 'snap' ? PRIMITIVES.PLACE : name === 'extract' ? PRIMITIVES.EXTRACT : PRIMITIVES.CARRY;
       open.object = open.object || what;
-      out.push(open);
+      if (name === 'snap') {
+        // Seated. Split the hold into the carry and, if the socket cared
+        // about attitude, the alignment before it; the seat itself is a short
+        // span named by what the socket is for (insert / plug / place / ...).
+        const seatPrim = SNAP_PRIMITIVE[e.d?.primitive] || PRIMITIVES.PLACE;
+        if (open.alignT0 !== null && open.alignT0 > open.t0 + 0.15) {
+          out.push({ ...open, t1: open.alignT0, primitive: PRIMITIVES.CARRY });
+          out.push({ t0: open.alignT0, t1: ts, primitive: PRIMITIVES.ALIGN, object: open.object, auto: true });
+        } else {
+          out.push({ ...open, t1: ts, primitive: open.alignT0 !== null ? PRIMITIVES.ALIGN : seatPrim });
+        }
+        if (open.alignT0 !== null) {
+          out.push({ t0: Math.max(open.t0, ts - 0.2), t1: ts + 0.3, primitive: seatPrim, object: open.object, auto: true });
+        }
+      } else {
+        // Dropped, or pulled out of a fixture.
+        out.push({ ...open, t1: ts, primitive: name === 'extract' ? PRIMITIVES.EXTRACT : PRIMITIVES.CARRY });
+      }
       open = null;
       continue;
     }
@@ -98,17 +119,34 @@ export function autoSegments(ep) {
   }
 
   out.sort((a, b) => a.t0 - b.t0);
-  return out.map((s, i) => ({
-    id: i,
-    t0: round2(s.t0),
-    t1: round2(Math.max(s.t1, s.t0 + 0.2)),
-    primitive: s.primitive,
-    object: s.object || '',
-    text: '',
-    auto: true,
-    reviewed: false,
-  }));
+  return out.map((s, i) => {
+    const t0 = round2(s.t0);
+    const t1 = round2(Math.max(s.t1, s.t0 + 0.2));
+    return {
+      id: i,
+      t0,
+      t1,
+      primitive: s.primitive,
+      object: s.object || '',
+      text: '',
+      auto: true,
+      reviewed: false,
+      // A fault landed inside this span. The recovery that follows is the
+      // part a policy trained only on clean runs has never seen, so it is
+      // worth being able to find.
+      error: errors.some((t) => t >= t0 && t <= t1),
+    };
+  });
 }
+
+/** What a seat is called, by what the socket was registered for. */
+const SNAP_PRIMITIVE = {
+  insert: PRIMITIVES.INSERT,
+  plug: PRIMITIVES.PLUG,
+  place: PRIMITIVES.PLACE,
+  classify: PRIMITIVES.CLASSIFY,
+  sort: PRIMITIVES.SORT,
+};
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -153,6 +191,10 @@ export function qualityReport(ann) {
   const reviewed = segs.filter((s) => s.reviewed).length;
   const labels = segs.length ? reviewed / segs.length : 0;
 
+  // 5. the episode's own grade, from data/Quality.js
+  const q = ann?.quality || null;
+  const grade = q?.grade || null;
+
   return {
     rows: [
       { label: '프롬프트 완성도', value: pct(prompt), frac: prompt, color: '#8fd45f' },
@@ -165,7 +207,11 @@ export function qualityReport(ann) {
         color: labels >= 1 ? '#8fd45f' : '#ffd24a',
       },
     ],
-    trainable: prompt >= 0.5 && sync > 0.5 && drop < 0.25 && labels >= 0.999 && segs.length > 0,
+    grade,
+    score: q?.score ?? null,
+    flags: q?.flags || [],
+    trainable:
+      prompt >= 0.5 && sync > 0.5 && drop < 0.25 && labels >= 0.999 && segs.length > 0 && grade !== 'X',
   };
 }
 
@@ -179,8 +225,9 @@ const pct = (f) => `${Math.round(f * 100)}%`;
 export class AnnotationStore {
   constructor() {
     this.dataset = {
-      name: 'dataset_ar07_pick_place',
+      name: `${BRAND.id}_ar07_pick_place`,
       robot: 'AR-07',
+      facility: BRAND.en,
       format: 'JSONL → LeRobot v2',
       instruction: 'Pick the red block and place it in the right bin.',
       fps: 30,
@@ -218,6 +265,7 @@ export class AnnotationStore {
       note: '',
       verdict: 'keep', // keep | redo
       stream: streamMetrics(ep),
+      quality: ep.quality || null,
       segments: autoSegments(ep),
       _ep: ep,
     };
@@ -255,8 +303,8 @@ export class AnnotationStore {
       instruction: a.instruction,
       note: a.note,
       verdict: a.verdict,
-      segments: a.segments.map(({ t0, t1, primitive, object, text, reviewed }) => ({
-        t0, t1, primitive, object, text, reviewed,
+      segments: a.segments.map(({ t0, t1, primitive, object, text, reviewed, error }) => ({
+        t0, t1, primitive, object, text, reviewed, ...(error ? { error: true } : {}),
       })),
     };
   }

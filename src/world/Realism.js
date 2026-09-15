@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { reapplyTriplanar } from './pbr.js';
 
 /**
  * The pass that stops the hall reading as computer graphics.
@@ -72,14 +73,14 @@ export async function loadEnvironment(engine, url, intensity = 0.5) {
  *
  * @returns {number} meshes chamfered
  */
-export async function chamferEdges(root, { radius = 0.008, maxFrac = 0.16, limit = 700 } = {}) {
+export async function chamferEdges(root, { radius = 0.008, maxFrac = 0.16, limit = 3000 } = {}) {
   const { RoundedBoxGeometry } = await import('three/addons/geometries/RoundedBoxGeometry.js');
   const cache = new Map();
   let n = 0;
 
   root.traverse((o) => {
     if (n >= limit) return;
-    if (!o.isMesh || o.userData.noChamfer) return;
+    if (!o.isMesh || o.userData.noChamfer || !o.visible) return;
     const g = o.geometry;
     if (!g || g.type !== 'BoxGeometry') return;
     const p = g.parameters;
@@ -90,13 +91,21 @@ export async function chamferEdges(root, { radius = 0.008, maxFrac = 0.16, limit
     // mark, and the subdivision a plain authored box never has.
     if (g.userData.chamfered) return;
     if ((p.widthSegments ?? 1) !== 1 || (p.heightSegments ?? 1) !== 1) return;
-    // A mesh that samples a texture has UVs worth keeping.
+    // A mesh that samples a texture through UVs has UVs worth keeping. A
+    // triplanar surface (`userData.tp`) never reads them, so it is free to go.
     const mats = Array.isArray(o.material) ? o.material : [o.material];
-    if (mats.some((m) => m && (m.map || m.normalMap || m.roughnessMap || m.aoMap))) return;
+    if (mats.some((m) => m && !m.userData?.tp && (m.map || m.normalMap || m.roughnessMap || m.aoMap))) return;
     // Multi-material boxes rely on the six-group layout a rounded box loses.
     if (mats.length > 1) return;
 
-    const { width: w = 1, height: h = 1, depth: d = 1 } = p;
+    // `box()` sizes a shared unit cube through the mesh scale, so the real
+    // dimensions are the parameters times that scale -- and the chamfer has to
+    // be cut at real size and the scale folded away, or an 8 mm radius on the
+    // unit cube becomes 16 mm along a bench and a hair along its thickness.
+    const s = o.scale;
+    const w = (p.width ?? 1) * s.x;
+    const h = (p.height ?? 1) * s.y;
+    const d = (p.depth ?? 1) * s.z;
     const r = Math.min(radius, Math.min(w, h, d) * maxFrac);
     if (r < 0.0015) return; // below a pixel at arm's length; not worth the tris
 
@@ -110,6 +119,7 @@ export async function chamferEdges(root, { radius = 0.008, maxFrac = 0.16, limit
       cache.set(key, geo);
     }
     o.geometry = geo;
+    o.scale.set(1, 1, 1);
     n++;
   });
   return n;
@@ -349,6 +359,8 @@ export function dressMaterials(root, opts = {}) {
       variant.envMapIntensity = 1 + t * 2 * env;
       variant.vertexColors = hasColor;
       variant.userData.dressed = true;
+      // The clone carries the captured surface's maps but not its shader hook.
+      reapplyTriplanar(variant);
       cache.set(key, variant);
     }
     o.material = variant;
