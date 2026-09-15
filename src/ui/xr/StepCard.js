@@ -170,11 +170,14 @@ export class StepCard {
           : `BAY  ·  ${s.title}`;
     d.text(cap, x + 28, y + 30, { size: 17, weight: 700, mono: true, track: 1.4, color: rgba(color, 0.9), max: w - 200 });
 
-    // The clock, top right, task only.
+    // The clock, top right, task only -- with the recording lamp beside it,
+    // so "am I being recorded" is answered on the same card as "what now".
     if (s.time !== undefined) {
       d.text(`${s.time.toFixed(1)}s`, x + w - 22, y + 30, {
         size: 24, weight: 800, mono: true, color: C.text, align: 'right',
       });
+      d.lamp(x + w - 150, y + 30, Math.floor(s.time * 2) % 2 === 0, C.bad, 6);
+      d.text('REC', x + w - 138, y + 30, { size: 13, weight: 800, mono: true, track: 1.4, color: C.bad });
     }
 
     // The line that matters.

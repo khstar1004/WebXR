@@ -53,6 +53,8 @@ export class Engine {
 
     this.clock = new THREE.Clock();
     this._updaters = [];
+    /** fn(renderer) called after the frame is drawn -- overlays that need the picture underneath. */
+    this._afterRender = [];
     this.mode = 'desktop'; // 'desktop' | 'xr'
     this.running = false;
 
@@ -128,10 +130,17 @@ export class Engine {
     });
   }
 
+  /** fn(renderer) runs after each frame is drawn; desktop only in practice. */
+  afterRender(fn) {
+    this._afterRender.push(fn);
+    return fn;
+  }
+
   /** One frame through whatever pipeline the view currently uses. */
   renderFrame() {
     if (this.composer && this.mode !== 'xr') this.composer.render();
     else this.renderer.render(this.scene, this.mode === 'xr' ? this.camera : this.viewCamera);
+    if (this.mode !== 'xr') for (const f of this._afterRender) f(this.renderer);
   }
 
   /**

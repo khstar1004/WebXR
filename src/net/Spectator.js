@@ -65,6 +65,13 @@ export class Spectator {
 
     this.camera = new THREE.PerspectiveCamera(POV_FOV, engine.camera.aspect, 0.05, engine.camera.far);
     this.camera.name = 'spectatorCamera';
+    // The visor's view, drawn small in a corner while the boom shows the
+    // person: the audience sees the work and the hands at once.
+    this.povCamera = new THREE.PerspectiveCamera(POV_FOV, 16 / 9, 0.05, engine.camera.far);
+    this.povCamera.name = 'spectatorPovInset';
+    engine.scene.add(this.povCamera);
+    /** Where the inset sits, in CSS px from the bottom-left; the DOM frame matches. */
+    this.inset = { x: 16, y: 236, frac: 0.22 };
     engine.scene.add(this.camera);
 
     this._pos = new THREE.Vector3();
@@ -294,6 +301,45 @@ export class Spectator {
     }
   }
 
+  /** True while the inset is being drawn (3rd person with a target). */
+  get insetOn() {
+    return this.enabled && !this.touring && this.view === 'follow' && !!this.target?.avatar._has;
+  }
+
+  /**
+   * Draw the headset's view into a corner, over the finished frame. Scissored
+   * and cleared on its own, with the target's visor hidden for the pass since
+   * the camera is inside it.
+   */
+  renderInset(renderer, scene) {
+    if (!this.insetOn) return;
+    const p = this.target;
+    renderer.getSize(_size);
+    const w = Math.round(_size.x * this.inset.frac);
+    const h = Math.round((w * 9) / 16);
+    const x = this.inset.x;
+    const y = this.inset.y;
+    if (w < 64 || y + h > _size.y) return;
+    this.povCamera.aspect = w / h;
+    this.povCamera.updateProjectionMatrix();
+    this.povCamera.position.copy(p.avatar.group.position);
+    this.povCamera.quaternion.copy(p.avatar.group.quaternion);
+    const av = p.avatar;
+    const was = [av.group.visible, av.body.visible, av.label.visible];
+    av.group.visible = av.body.visible = av.label.visible = false;
+    const autoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.setScissorTest(true);
+    renderer.setScissor(x, y, w, h);
+    renderer.setViewport(x, y, w, h);
+    renderer.clear(true, true, false);
+    renderer.render(scene, this.povCamera);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, _size.x, _size.y);
+    renderer.autoClear = autoClear;
+    [av.group.visible, av.body.visible, av.label.visible] = was;
+  }
+
   /** Pull the boom in to the last open floor sample between the head and it. */
   _collide(from, to) {
     if (!this._walkable) return;
@@ -340,3 +386,4 @@ const _right = new THREE.Vector3();
 const _want = new THREE.Vector3();
 const _target = new THREE.Vector3();
 const _dir = new THREE.Vector3();
+const _size = new THREE.Vector2();

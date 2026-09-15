@@ -25,7 +25,7 @@ const EVENT_COLOR = {
 };
 
 export class AnnotatePanel extends Panel3D {
-  constructor({ store, capture, onOpenDataset, onToast }) {
+  constructor({ store, capture, onOpenDataset, onToast, onNext = null }) {
     super({
       id: 'annotate',
       title: '행동 판독 · 라벨링',
@@ -40,6 +40,8 @@ export class AnnotatePanel extends Panel3D {
     this.store = store;
     this.capture = capture;
     this.onOpenDataset = onOpenDataset;
+    /** Leave the bench and go to the next bay -- the visitor's usual next move. */
+    this.onNext = onNext;
     this.onToast = onToast;
     this.ann = null;
     this.sel = -1;
@@ -371,7 +373,10 @@ export class AnnotatePanel extends Panel3D {
 
     const bw = (w - 40) / 3;
     d.btn('act:save', x, y, bw, 56, '판정 저장 · 다음', { kind: 'primary', color: C.ok });
-    d.btn('act:dataset', x + bw + 20, y, bw, 56, '데이터셋 조회', {});
+    // A visitor in a headset is usually done here after a glance; the bench
+    // should not be a room they have to find the door of.
+    if (this.onNext) d.btn('act:next', x + bw + 20, y, bw, 56, '다음 베이로 →', { color: C.accent });
+    else d.btn('act:dataset', x + bw + 20, y, bw, 56, '데이터셋 조회', {});
     d.btn(
       'act:verdict',
       x + (bw + 20) * 2, y, bw, 56,
@@ -399,6 +404,10 @@ export class AnnotatePanel extends Panel3D {
 
     if (id === 'act:dataset') {
       this.onOpenDataset?.();
+      return true;
+    }
+    if (id === 'act:next') {
+      this.onNext?.();
       return true;
     }
     if (!ann) return false;

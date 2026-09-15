@@ -119,16 +119,32 @@ export async function run() {
     // Simulation time is what the history is stamped with, so drive it by
     // hand here: the sleeps only let the relay deliver, the ticks move time.
     clearInterval(ticker);
+    // Wait for each sample to actually land rather than sleeping a guess:
+    // the relay's delivery time is the machine's load, not a constant.
+    const peerRec = net.peers.get(peerId);
+    const newest = () => peerRec.samples[peerRec.samples.length - 1];
+    const landed = async () => {
+      const was = newest();
+      return until(() => newest() !== was, 3000);
+    };
     const ix = hp.clone();
     pose(ix);
-    await sleep(60); // sample A lands at T0
+    await landed(); // sample A lands at T0
     tick(6); // T0 + 0.10
     ix.x += 0.4;
     pose(ix);
-    await sleep(60); // sample B lands at T0 + 0.10
-    tick(3); // T0 + 0.15: drawn 0.10 behind, i.e. halfway from A to B
-    const mid = rh.position.x - hp.x;
-    check('remote hand is interpolated between samples', mid > 0.08 && mid < 0.38, `x=+${mid.toFixed(2)} of 0.40`);
+    await landed(); // sample B lands at T0 + 0.10
+    // Drawn a fixed delay behind the newest sample, the hand must pass
+    // through the middle on its way -- whatever that delay is set to.
+    let mid = null;
+    const seen = [];
+    for (let i = 0; i < 24 && mid === null; i++) {
+      tick(1);
+      const v = rh.position.x - hp.x;
+      seen.push(v.toFixed(2));
+      if (v > 0.05 && v < 0.35) mid = v;
+    }
+    check('remote hand is interpolated between samples', mid !== null, mid === null ? `snapped: ${seen.join(' ')}` : `x=+${mid.toFixed(2)} of 0.40`);
     tick(14); // well past B
     const end = rh.position.x - hp.x;
     check('...and arrives at the newest sample', near(end, 0.4, 0.02), `x=+${end.toFixed(2)}`);
@@ -364,6 +380,13 @@ export async function run() {
     tick(10);
     const back = spec.camera.position.distanceTo(headPos);
     check('follow camera hangs behind the head', spec.view === 'follow' && back > 0.9 && back < 2.2, `d=${back.toFixed(2)}`);
+    // The inset: drawn from the head, scissored, and the viewport put back.
+    check('third person draws the headset inset', spec.insetOn && !document.getElementById('pov-inset').classList.contains('hidden'));
+    spec.renderInset(E.renderer, E.scene);
+    const vp = E.renderer.getViewport(new THREE.Vector4());
+    const sz = E.renderer.getSize(new THREE.Vector2());
+    check('...and hands the full viewport back', vp.z === sz.x && vp.w === sz.y && !E.renderer.getScissorTest(), `${vp.z}x${vp.w}`);
+    check('...from inside the head', spec.povCamera.position.distanceTo(headPos) < 0.01 && watched.avatar.group.visible);
     check('...with the visor drawn again', watched.avatar.group.visible);
     spec.setView('pov');
 

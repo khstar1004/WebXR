@@ -578,6 +578,15 @@ export async function run() {
     check('step card names the bay you stand in', SC.shown?.kind === 'armed' && SC.shown.title === target.spec.title, SC.shown?.title);
     wm.render();
     check('wrist menu offers "임무 시작" in a bay', wm.d.hits.some((h) => h.id === 'm:start'));
+    // The bench, in a headset, has a way onward.
+    const AP = A.panels.annotatePanel;
+    const latestAnn = A.annotations?.latest;
+    if (latestAnn) {
+      AP.setEpisode(latestAnn, { play: false });
+      AP.render();
+      check('the bench offers "다음 베이로" in a headset', AP.d.hits.some((h) => h.id === 'act:next'));
+      AP.onClose?.();
+    }
     wm.onSelect('m:start');
     tick(1);
     check('...and it starts this bay', T.active?.station === target);

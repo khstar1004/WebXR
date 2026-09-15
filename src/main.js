@@ -597,6 +597,13 @@ const annotatePanel = new AnnotatePanel({
   store: annotations,
   capture,
   onOpenDataset: () => openPanel('dataset', true),
+  // Headset only: on a monitor the dataset browser is the more useful button,
+  // and the next bay is a Tab away.
+  onNext: () => {
+    if (engine.mode !== 'xr') return openPanel('dataset', true);
+    annotatePanel.close();
+    goToNextBay();
+  },
   onToast: (m, k, s) => hud.toast(m, k, s),
 });
 const datasetPanel = new DatasetPanel({
@@ -777,6 +784,7 @@ const net = new Multiplayer({ engine, hands, world, tasks, factory, panel, hud, 
 // from whoever is wearing the visor. `?spectate=1` opens straight into it.
 const spectator = new Spectator({ engine, net, hands, desktop, hud });
 spectator.setTour(factory.stations);
+engine.afterRender((r) => spectator.renderInset(r, engine.scene));
 for (const ev of ['keydown', 'mousedown', 'mousemove', 'wheel', 'touchstart']) {
   addEventListener(ev, () => spectator.touch(), { passive: true });
 }
@@ -1735,7 +1743,10 @@ engine.add((dt, t) => {
   net.update(dt);
   // ...and the monitor's camera goes wherever the watched head went.
   spectator.update(dt);
-  if (spectator.enabled) updateLowerThird(dt);
+  if (spectator.enabled) {
+    updateLowerThird(dt);
+    hud.setInset(spectator.insetOn);
+  }
 
   // desktop-only manipulation aids
   if (engine.mode !== 'xr') {
@@ -2161,6 +2172,10 @@ function updateLowerThird(dt) {
   hud.setLowerThird({
     signal,
     note,
+    // The clock goes red past the task's own par, stretched the way the rank does.
+    over: !!(entry && rt && rt.time + (net._now - (rt.at ?? net._now)) > (entry.spec.par || 45) * 1.4),
+    // The operator's voice, if the headset has its mic on and we are listening.
+    mic: p && voice.isOn(p.id) ? voice.levelOf(p.id) : null,
     name: p ? p.name : '헤드셋 대기',
     mode: p ? (p.mode === 'vr' ? 'VR' : 'DESKTOP') : '',
     task: entry

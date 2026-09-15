@@ -116,6 +116,14 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 #lower-third .lt-idx{font-family:var(--mono);font-size:14px;letter-spacing:.12em;color:var(--acc);white-space:nowrap}
 #lower-third .lt-label{font-size:24px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #lower-third .lt-time{font-family:var(--mono);font-size:36px;font-weight:800;color:var(--acc);min-width:112px;text-align:right}
+#lower-third.over .lt-time{color:#e8503a}
+#lower-third .lt-mic{font-family:var(--mono);font-style:normal;font-size:11px;letter-spacing:.14em;color:#8fd45f;
+  opacity:calc(.25 + var(--lvl,0) * .75);text-shadow:0 0 calc(var(--lvl,0) * 14px) #8fd45f;align-self:center}
+#pov-inset{position:absolute;left:16px;bottom:236px;width:22vw;aspect-ratio:16/9;border:1px solid var(--acc);border-radius:4px;
+  box-shadow:0 0 0 1px rgba(0,0,0,.6),0 8px 24px rgba(0,0,0,.4);pointer-events:none}
+#pov-inset span{position:absolute;left:8px;top:6px;font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--acc);
+  background:rgba(10,14,12,.7);padding:2px 6px;border-radius:3px}
+#hud:not(.spectate) #pov-inset{display:none}
 #lower-third.no-step .lt-step{display:none}
 @keyframes lt-blink{50%{opacity:.3}}
 /* a cursor parked on the picture is not part of the show */

@@ -139,6 +139,18 @@ export class Hud {
     set('.lt-label', s.label || '');
     set('.lt-time', s.time == null ? '' : `${s.time.toFixed(1)}s`);
     el.classList.toggle('no-step', !s.label);
+    el.classList.toggle('over', !!s.over);
+    const mic = el.querySelector('.lt-mic');
+    if (mic) {
+      mic.classList.toggle('hidden', s.mic == null);
+      if (s.mic != null) mic.style.setProperty('--lvl', String(Math.min(1, s.mic).toFixed(2)));
+    }
+  }
+
+  /** Show or hide the frame around the headset's-eye inset. */
+  setInset(on) {
+    const el = this.el.inset || (this.el.inset = document.getElementById('pov-inset'));
+    el?.classList.toggle('hidden', !on);
   }
 
   /**
