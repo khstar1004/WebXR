@@ -1467,6 +1467,19 @@ desktop.on('keypress', (code) => {
     case 'Backslash':
       setEyeOffset(0);
       break;
+    case 'Slash':
+      if (spectator.enabled) hud.toggleHelp();
+      break;
+    case 'Digit1':
+    case 'Digit2':
+    case 'Digit3':
+    case 'Digit4':
+    case 'Digit5':
+    case 'Digit6':
+    case 'Digit7':
+    case 'Digit8':
+      if (spectator.enabled) jumpToBay(Number(code.slice(5)) - 1);
+      break;
     /* ---- party ---------------------------------------------------- */
     case 'KeyP':
       if (spectator.enabled) spectateKey('KeyP');
@@ -2392,6 +2405,9 @@ function spectateKey(code) {
     case 'KeyR':
       toggleScreenRecording();
       break;
+    case 'Slash':
+      hud.toggleHelp();
+      break;
     case 'KeyI':
       spectator.insetEnabled = !spectator.insetEnabled;
       hud.toast(spectator.insetEnabled ? '헤드셋 시점 인셋 켜짐' : '헤드셋 시점 인셋 꺼짐', 'info', 'INSET · I');
@@ -2409,9 +2425,27 @@ function spectateKey(code) {
       if (open) hud.buildList(TASKS, tasks.records, () => hud.toggleList(false));
       break;
     }
-    default:
+    default: {
+      // 1-8: with a headset on screen the picture is theirs; otherwise go
+      // and look at that bay (the tour, if it was running, has just been
+      // touched off and resumes after the idle wait).
+      const d = /^Digit([1-8])$/.exec(code);
+      if (d) jumpToBay(Number(d[1]) - 1);
       break;
+    }
   }
+}
+
+/** Put the monitor's own camera at a bay, when nobody is being watched. */
+function jumpToBay(i) {
+  const st = factory.stations[i];
+  if (!st) return;
+  if (spectator.target) {
+    hud.toast('헤드셋 시점을 따라가는 중', 'info', '대상 전환은 P');
+    return;
+  }
+  goToStation(st);
+  hud.toast(`${st.spec.title} 베이`, 'info', `BAY ${String(st.spec.index).padStart(2, '0')} · 1–8`);
 }
 // With somebody to watch the desktop controls are off, and so is their key
 // handler; these few keys keep working regardless.

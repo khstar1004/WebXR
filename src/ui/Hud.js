@@ -148,6 +148,15 @@ export class Hud {
   }
 
   /** Show or hide the frame around the headset's-eye inset. */
+  /** The key list for the monitor; toggles, returns the new state. */
+  toggleHelp(force) {
+    const el = this.el.help || (this.el.help = document.getElementById('help-overlay'));
+    if (!el) return false;
+    const on = force === undefined ? el.classList.contains('hidden') : !!force;
+    el.classList.toggle('hidden', !on);
+    return on;
+  }
+
   setInset(on) {
     const el = this.el.inset || (this.el.inset = document.getElementById('pov-inset'));
     el?.classList.toggle('hidden', !on);

@@ -439,6 +439,14 @@ export async function run() {
     spec.touch();
     tick(2);
     check('...and hands back on a touch', !spec.touring && E.viewCamera === E.camera && A.desktop.enabled);
+    // Bay keys move the monitor's own camera while nobody is watched.
+    dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit3' }));
+    dispatchEvent(new KeyboardEvent('keyup', { code: 'Digit3' }));
+    tick(1);
+    const bay3 = F.stations[2].standPoint;
+    check('a bay key takes the free camera to that bay', Math.hypot(E.rig.position.x - bay3.x, E.rig.position.z - bay3.z) < 0.05);
+    check('? shows the key list', A.hud.toggleHelp() === true && !document.getElementById('help-overlay').classList.contains('hidden'));
+    A.hud.toggleHelp(false);
     /* ---- 11. pairing on this page, without a reload --------------------- */
     // The real flow: the page itself moves between rooms on its own socket.
     // This used to be a location.href reload, which on a headset was the
@@ -455,7 +463,8 @@ export async function run() {
       `room=${party.room}`,
     );
     check('...with the code on the address, not a reload', new URLSearchParams(location.search).get('code') === issuer.code);
-    check('...and the issuer is there', await until(() => net.count === 1 && net.describe() === 'issuer', 5000));
+    // The issuer stays in its own named room; the coded room is the page's alone.
+    check('...alone in a fresh room', await until(() => net.count === 0, 5000));
     A.joinByCode('00000');
     check('a wrong code typed on the page is refused, page still up', (await until(() => party.denied, 5000)) && !party.connected);
     A.joinRoom(home);
