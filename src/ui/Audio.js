@@ -203,6 +203,10 @@ export class Audio {
         this._tone(420, 0.03, 'square', 0.035, -80, out);
         setTimeout(() => this._tone(300, 0.04, 'square', 0.03, -60, out), 55);
         break;
+      case 'footstep':
+        // a soft thud, mostly felt: the floor is there
+        this._tone(95, 0.07, 'sine', 0.045, -35, out);
+        break;
       case 'detent':
         this._tone(1400, 0.02, 'square', 0.018, 0, out);
         break;

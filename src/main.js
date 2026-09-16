@@ -1378,6 +1378,8 @@ function setHighContrast(on, quiet = false) {
   Panel3D.highContrast = view.hc;
   document.documentElement.classList.toggle('hc', view.hc);
   for (const p of spatial.panels) p.markDirty();
+  stepCard._key = '';
+  toast3d._dirty = true;
   if (!quiet) hud.toast(view.hc ? '고대비 켬' : '고대비 끔', 'info', 'HIGH CONTRAST · 저장됨');
 }
 
@@ -1955,6 +1957,8 @@ const _subject = new THREE.Vector3();
 const _rotQ = new THREE.Quaternion();
 const _rotE = new THREE.Euler(0, 0, 0, 'YXZ');
 let armedStation = null;
+let _stridePos = null;
+let _stride = 0;
 // How long the operator has been on the same step, for the nudge below.
 const STALL_S = 30;
 let stepKey = '';
@@ -1969,6 +1973,18 @@ engine.add((dt, t) => {
     engine.rig.position.y = view.eyeOffset;
   }
   else desktop.update(dt);
+  // Footsteps on the monitor: one soft thud per stride, the ear's proof that
+  // the floor is there. Not in a headset -- a sound the body did not make is
+  // exactly the kind of mismatch that turns a stomach.
+  if (engine.mode !== 'xr' && !spectator.enabled) {
+    if (!_stridePos) _stridePos = engine.rig.position.clone();
+    _stride += Math.hypot(engine.rig.position.x - _stridePos.x, engine.rig.position.z - _stridePos.z);
+    _stridePos.copy(engine.rig.position);
+    if (_stride > 0.66) {
+      _stride = 0;
+      audio.play('footstep');
+    }
+  }
 
   hands.update(dt);
   // A fingertip finding something it can take: a tick, felt, not heard --
@@ -2659,6 +2675,8 @@ engine.on('modechange', (m) => {
     // The rig only knows where the operator is standing once the session has
     // produced a pose, so the windows are re-laid out a beat later.
     setTimeout(() => spatial.recenter(), 500);
+    // The room comes up through a fade, not a cut.
+    comfort.blink(0.5);
     // The two things a first-time visitor cannot guess, once, a beat apart.
     if (!xrOnboarded) {
       xrOnboarded = true;
