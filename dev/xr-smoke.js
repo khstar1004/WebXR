@@ -549,6 +549,29 @@ export async function run() {
     tick(2);
     check('step card goes when the run is abandoned', SC.mesh.visible === false);
     F.stations[1].setState('idle');
+    /* ---- 18d. accessibility: scale, contrast, the settings panel ---------- */
+    A.setUiScale(1.25, true);
+    tick(2);
+    check('UI scale reaches the 3D windows and the cards', A.panels.capturePanel.constructor.uiScale === 1.25 && Math.abs(A.stepCard.mesh.scale.x - 1.25) < 1e-6);
+    A.setHighContrast(true, true);
+    check('high contrast reaches the DOM', document.documentElement.classList.contains('hc'));
+    A.setHighContrast(false, true);
+    A.setUiScale(1, true);
+    const SP = A.panels.settingsPanel;
+    SP.render();
+    check(
+      'the settings panel offers scale, contrast, turn, eye, hand, vignette',
+      ['s:ui:1.25', 's:hc:1', 's:turn:snap', 's:eye:up', 's:hand:left', 's:vignette:0.5'].every((id) => SP.d.hits.some((h) => h.id === id)),
+    );
+    SP.onSelect('s:vignette:0.5');
+    check('...and a pick applies', Math.abs(A.comfort.strength - 0.5) < 1e-6);
+    SP.onSelect('s:vignette:1');
+    check('wrist menu reaches the settings', wm.d.hits.length === 0 || (wm.render(), wm.d.hits.some((h) => h.id === 'm:settings')));
+    A.audio.setListener(E.camera);
+    A.audio.playAt('snap', new THREE.Vector3(1, 1, 1));
+    check('a positional cue is safe before the audio graph exists', true);
+    check('toasts are announced to assistive tech', document.getElementById('toast-wrap').getAttribute('aria-live') === 'polite');
+
     /* ---- 18c. a step completing is felt --------------------------------- */
     const multi = F.stations.find((s) => (T.tasks.get(s.spec.id)?.instance.steps || []).length > 1) || F.stations[1];
     const pulses = [];

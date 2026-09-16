@@ -46,6 +46,9 @@ import { CapturePanel } from './ui/xr/panels/CapturePanel.js';
 import { AnnotatePanel } from './ui/xr/panels/AnnotatePanel.js';
 import { DatasetPanel } from './ui/xr/panels/DatasetPanel.js';
 import { CameraPanel } from './ui/xr/panels/CameraPanel.js';
+import { SettingsPanel } from './ui/xr/panels/SettingsPanel.js';
+import { Panel3D } from './ui/xr/Panel3D.js';
+import { setHighContrast as paintHighContrast } from './ui/xr/ui2d.js';
 import { MultiCam } from './viz/MultiCam.js';
 import { AnnotationStore } from './data/Annotations.js';
 import { TUNING, LAYOUT } from './config.js';
@@ -55,6 +58,13 @@ import { TUNING, LAYOUT } from './config.js';
 /* ================================================================== */
 
 const engine = new Engine(document.getElementById('app'));
+// `?tone=agx|neutral|aces` to compare tone curves on the exhibition machine
+// without a rebuild; AgX holds highlights on the pale desks better than ACES.
+{
+  const tone = new URLSearchParams(location.search).get('tone');
+  const curves = { agx: THREE.AgXToneMapping, neutral: THREE.NeutralToneMapping, aces: THREE.ACESFilmicToneMapping };
+  if (tone && curves[tone]) engine.renderer.toneMapping = curves[tone];
+}
 const desktop = new DesktopControls(engine);
 const hands = new HandSystem(engine, desktop);
 const thirdPerson = new ThirdPerson(engine);
@@ -560,6 +570,7 @@ const multicam = new MultiCam(engine, hands, { hide: [spatial.root] });
 // Where each window parks the first time it is opened.
 const SLOT = {
   capture: { angle: -0.74, dist: 1.22, dy: -0.04 },
+  settings: { angle: -0.42, dist: 1.18, dy: -0.02 },
   annotate: { angle: 0, dist: 1.42, dy: -0.06 },
   dataset: { angle: 0.74, dist: 1.24, dy: -0.04 },
   cameras: { angle: 0, dist: 1.62, dy: 0.54 },
@@ -626,6 +637,35 @@ const datasetPanel = new DatasetPanel({
   onToast: (m, k, s) => hud.toast(m, k, s),
 });
 const cameraPanel = new CameraPanel({ multicam, logger, store: annotations });
+// 보기 · 접근성: the things a visitor may need before anything else works
+// for them, in one window, from inside the headset.
+const settingsPanel = new SettingsPanel({
+  get: () => ({ ui: view.ui, hc: view.hc, turn: view.turn, eye: view.eyeOffset, hand: view.hand, vignette: view.vignette }),
+  set: (key, value) => {
+    switch (key) {
+      case 'ui':
+        setUiScale(Number(value));
+        break;
+      case 'hc':
+        setHighContrast(value === '1');
+        break;
+      case 'turn':
+        setTurnMode(value);
+        break;
+      case 'eye':
+        setEyeOffset(value === 'reset' ? 0 : view.eyeOffset + (value === 'up' ? EYE_STEP : -EYE_STEP));
+        break;
+      case 'hand':
+        setHandedness(value);
+        break;
+      case 'vignette':
+        setVignette(Number(value));
+        break;
+      default:
+        break;
+    }
+  },
+});
 const wristMenu = new WristMenu({
   logger,
   store: annotations,
@@ -643,14 +683,12 @@ const wristMenu = new WristMenu({
     if (id === 'next') return goToNextBay();
     if (id === 'peer') return goToPeer();
     if (id === 'voice') return toggleVoice();
-    if (id === 'turn') return setTurnMode(view.turn === 'snap' ? 'smooth' : 'snap');
-    if (id === 'eye_up') return setEyeOffset(view.eyeOffset + EYE_STEP);
-    if (id === 'eye_down') return setEyeOffset(view.eyeOffset - EYE_STEP);
+    if (id === 'settings') return openPanel('settings');
     return openPanel(id);
   },
 });
 
-for (const p of [capturePanel, annotatePanel, datasetPanel, cameraPanel, keyboard, wristMenu]) {
+for (const p of [capturePanel, annotatePanel, datasetPanel, cameraPanel, settingsPanel, keyboard, wristMenu]) {
   spatial.add(p);
 }
 // The windows are painted at a fraction of their design resolution in a
@@ -703,21 +741,44 @@ const buzz = (strength, ms) => {
   if (engine.mode !== 'xr') return;
   for (const h of hands.active) if (h.active) hands.pulse(h, strength, ms);
 };
-world.on('grasp', () => {
-  audio.play('grab');
+// Where a cue comes from: the thing the event names, if it is in the room.
+const _cuePos = new THREE.Vector3();
+function cueAt(payload) {
+  if (Array.isArray(payload?.pos) && payload.pos.length === 3) return _cuePos.fromArray(payload.pos);
+  const g = payload?.object ? world.grabbables.find((x) => x.tag === payload.object) : null;
+  if (g) return g.object.getWorldPosition(_cuePos);
+  const id = payload?.id;
+  const c = id
+    ? world.buttons.find((b) => b.label === id) || world.latches.find((l) => l.label === id) || world.knobs.find((k) => k.label === id)
+    : null;
+  const o = c?.object || c?.mesh || null;
+  return o?.getWorldPosition ? o.getWorldPosition(_cuePos) : null;
+}
+world.on('grasp', (p) => {
+  audio.playAt('grab', cueAt(p));
   buzz(0.35, 30);
 });
-world.on('snap', () => {
-  audio.play('snap');
+world.on('snap', (p) => {
+  audio.playAt('snap', cueAt(p));
   buzz(0.8, 70);
 });
-world.on('press', () => {
-  audio.play('press');
+world.on('press', (p) => {
+  audio.playAt('press', cueAt(p));
   buzz(0.5, 25);
 });
-world.on('latch', () => {
-  audio.play('press');
+world.on('latch', (p) => {
+  audio.playAt('latch', cueAt(p));
   buzz(0.6, 45);
+});
+// A knob has detents: every twelve degrees a tick, heard at the knob and
+// felt in the hand turning it.
+const _detentAt = new Map();
+world.on('knob_turn', (p) => {
+  const last = _detentAt.get(p.id);
+  if (last !== undefined && Math.abs(p.angle - last) < 0.21) return;
+  _detentAt.set(p.id, p.angle);
+  audio.playAt('detent', cueAt(p));
+  buzz(0.18, 10);
 });
 logger.onEvent((name, data) => {
   hud.pushLog(name, data);
@@ -774,7 +835,9 @@ let sessionCode = /^\d{5}$/.test(query.get('code') || '') ? query.get('code') : 
 const party = new Party({
   room: (query.get('room') || 'main').slice(0, 40),
   name: (query.get('name') || `OP-${Math.floor(10 + Math.random() * 90)}`).slice(0, 24),
-  mode: 'desktop',
+  // A standalone headset not yet in VR says so, so the monitor's card can
+  // read "headset in, waiting for the visor" instead of counting a desktop.
+  mode: HEADSET ? 'headset' : 'desktop',
   code: sessionCode,
 });
 // Voice rides the same relay for signalling and comes out of each peer's
@@ -879,6 +942,7 @@ function refreshBootParty() {
 let hasVR = null; // unknown until supportsVR answers; true only on a standalone headset
 function updateBootButtons() {
   const vr = net.present.find((p) => p.mode === 'vr') || null;
+  const headsetIn = vr ? null : net.present.find((p) => p.mode === 'headset') || null;
   // A PC in a coded session is there to watch: it made the code, or typed one.
   const monitor = !HEADSET && !!sessionCode;
   btnVR?.classList.toggle('primary', HEADSET);
@@ -890,6 +954,8 @@ function updateBootButtons() {
       ? vr.avatar._has
         ? `${vr.name} 헤드셋 작업 중 · 그 시점을 이 화면에서`
         : `${vr.name} 헤드셋 준비 중 · 첫 포즈가 오면 그 시점으로`
+      : headsetIn
+        ? `${headsetIn.name} 헤드셋 접속됨 · VR 입장을 기다리는 중`
       : sessionCode
         ? '헤드셋이 이 코드로 VR에 들어오면 자동으로 그 시점을 봅니다'
         : '헤드셋 사용자의 시점을 이 화면에서 · 손 없음';
@@ -1124,6 +1190,7 @@ party.on('welcome', () => {
     startVR({ fallbackToDesktop: false }).then((ok) => {
       if (ok || !vrStatus) return;
       vrStatus.textContent = `세션 ${sessionCode} 연결됨 · 여기를 눌러 VR로 입장`;
+      btnVR?.focus();
     });
   }
   vrAfterJoin = 0;
@@ -1156,6 +1223,17 @@ bootCodeIn?.addEventListener('input', () => {
   const v = bootCodeIn.value.replace(/\D/g, '').slice(0, 5);
   if (v !== bootCodeIn.value) bootCodeIn.value = v;
   if (v.length === 5 && v !== sessionCode) document.getElementById('boot-enter')?.requestSubmit?.();
+});
+// The headset's keypad: laser clicks instead of the system keyboard (which
+// only comes up on a tap and covers half the card). Each click is a gesture,
+// so the fifth digit can open the visor directly through the same path.
+document.getElementById('boot-pad')?.addEventListener('click', (e) => {
+  const k = e.target instanceof Element ? e.target.closest('button')?.dataset.k : undefined;
+  if (!k || !bootCodeIn) return;
+  const v = bootCodeIn.value.replace(/\D/g, '');
+  bootCodeIn.value = k === 'del' ? v.slice(0, -1) : k === 'clr' ? '' : (v + k).slice(0, 5);
+  if (bootCodeText && /bp-bad/.test(bootCodeText.innerHTML)) bootCodeText.textContent = 'PC 화면의 인증코드 5자리를 넣으세요';
+  bootCodeIn.dispatchEvent(new Event('input', { bubbles: true }));
 });
 /** The code box is the thing: on the headset always, on a PC when the link said so. */
 function wantCode() {
@@ -1227,7 +1305,7 @@ if (partyOn) party.connect();
 refreshBootParty();
 engine.on('modechange', (m) => {
   if (spectator.enabled) return;
-  party.setMode(m === 'xr' ? 'vr' : 'desktop');
+  party.setMode(m === 'xr' ? 'vr' : HEADSET ? 'headset' : 'desktop');
 });
 
 /* ================================================================== */
@@ -1249,7 +1327,7 @@ const EYE_MIN = -0.45;
 const EYE_MAX = 0.25;
 const EYE_STEP = 0.05;
 const view = (() => {
-  const s = { eyeOffset: 0, turn: 'smooth', hand: 'right' };
+  const s = { eyeOffset: 0, turn: 'smooth', hand: 'right', ui: 1, hc: false, vignette: 1 };
   try {
     Object.assign(s, JSON.parse(localStorage.getItem('aaf.view') || '{}'));
   } catch {
@@ -1262,6 +1340,15 @@ const view = (() => {
   const qh = query.get('hand');
   if (qh === 'left' || qh === 'right') s.hand = qh;
   if (s.hand !== 'left') s.hand = 'right';
+  // Accessibility, also reachable from the address for an exhibition machine.
+  const qu = Number(query.get('ui'));
+  if (qu) s.ui = qu;
+  s.ui = THREE.MathUtils.clamp(Number(s.ui) || 1, 0.85, 1.5);
+  if (query.get('hc') === '1') s.hc = true;
+  s.hc = !!s.hc;
+  const qv = query.get('vignette');
+  if (qv !== null) s.vignette = Number(qv);
+  s.vignette = THREE.MathUtils.clamp(Number.isFinite(Number(s.vignette)) ? Number(s.vignette) : 1, 0, 1);
   return s;
 })();
 function saveView() {
@@ -1271,6 +1358,42 @@ function saveView() {
     /* private mode */
   }
 }
+/** Every window, card and toast in the room, and the monitor's HUD, this much bigger. */
+function setUiScale(k, quiet = false) {
+  k = THREE.MathUtils.clamp(Number(k) || 1, 0.85, 1.5);
+  view.ui = k;
+  saveView();
+  Panel3D.uiScale = k;
+  stepCard.mesh.scale.setScalar(k);
+  toast3d.mesh.scale.setScalar(k);
+  document.documentElement.style.setProperty('--ui-scale', String(k));
+  if (!quiet) hud.toast(`창·글자 크기 ${Math.round(k * 100)}%`, 'info', 'UI SCALE · 저장됨');
+}
+
+/** Brighter ink on opaque glass, in the room and on the monitor. */
+function setHighContrast(on, quiet = false) {
+  view.hc = !!on;
+  saveView();
+  paintHighContrast(view.hc);
+  Panel3D.highContrast = view.hc;
+  document.documentElement.classList.toggle('hc', view.hc);
+  for (const p of spatial.panels) p.markDirty();
+  if (!quiet) hud.toast(view.hc ? '고대비 켬' : '고대비 끔', 'info', 'HIGH CONTRAST · 저장됨');
+}
+
+/** How much the edges close in while moving: 0 off, 1 full. */
+function setVignette(v, quiet = false) {
+  v = THREE.MathUtils.clamp(Number(v) || 0, 0, 1);
+  view.vignette = v;
+  saveView();
+  comfort.strength = v;
+  if (!quiet) hud.toast(v === 0 ? '시야 축소 끔' : v < 1 ? '시야 축소 약하게' : '시야 축소 강하게', 'info', 'VIGNETTE · 저장됨');
+}
+// Saved choices take effect before the first frame.
+setUiScale(view.ui, true);
+setHighContrast(view.hc, true);
+setVignette(view.vignette, true);
+
 function setEyeOffset(v, quiet = false) {
   view.eyeOffset = Math.round(THREE.MathUtils.clamp(v, EYE_MIN, EYE_MAX) * 100) / 100;
   desktop.eyeOffset = view.eyeOffset;
@@ -1848,6 +1971,19 @@ engine.add((dt, t) => {
   else desktop.update(dt);
 
   hands.update(dt);
+  // A fingertip finding something it can take: a tick, felt, not heard --
+  // the hover highlight a monitor gets, in the hand. And the ears go where
+  // the picture is: the head, or the head being watched.
+  if (engine.mode === 'xr') {
+    for (const h of hands.xrHands) {
+      const t = h.active && !h.held ? h.hoverTarget : null;
+      if (t !== h._hoverWas) {
+        h._hoverWas = t;
+        if (t) hands.pulse(h, 0.12, 8);
+      }
+    }
+  }
+  audio.setListener(spectator.enabled && spectator.target ? spectator.camera : engine.camera);
   // The console gets first refusal on every pointer: a click that lands on a
   // window must not also reach through it into the world behind.
   spatial.update(dt, t);
@@ -2183,7 +2319,6 @@ engine.supportsVR().then((ok) => {
       : sessionCode
         ? `세션 ${sessionCode} · 여기서 VR로 입장하면 PC가 자동으로 관전합니다`
         : 'Quest Browser 감지됨 · 아래에 PC 화면의 인증코드를 넣으세요';
-    if (!sessionCode && HEADSET) wantCode();
     // A headset that came in by code has a monitor listening: its voice is
     // the natural thing to send, so the box is ticked before the visor goes
     // on (the mic prompt lands on the click, outside VR, where it is easy).
@@ -2197,6 +2332,8 @@ engine.supportsVR().then((ok) => {
       ? 'WebXR을 열 수 없음 — 브라우저 권한/설정을 확인하세요'
       : 'WebXR 헤드셋 없음 — 데스크톱으로 체험하세요';
   }
+  // The code box is the headset's next move whether or not XR answered yet.
+  if (!sessionCode && HEADSET) wantCode();
   updateBootButtons();
   // A monitor opened on the spectate link needs no click: nothing it does
   // asks for a gesture (no pointer lock, no mic), and the exhibition screen
@@ -2475,7 +2612,9 @@ btnSpectate?.addEventListener('click', enterSpectate);
  * @returns {Promise<boolean>} whether the session opened
  */
 async function startVR({ fallbackToDesktop = true } = {}) {
-  if (fallbackToDesktop) enterHall();
+  // Already in the hall (a return after the session ended): nothing to open.
+  const inHall = boot.classList.contains('hidden');
+  if (fallbackToDesktop && !inHall) enterHall();
   try {
     await engine.enterVR();
   } catch (e) {
@@ -2485,16 +2624,25 @@ async function startVR({ fallbackToDesktop = true } = {}) {
     desktop.lock();
     return false;
   }
-  if (!fallbackToDesktop) enterHall();
+  if (!fallbackToDesktop && !inHall) enterHall();
   hud.setXR(true);
   return true;
 }
 btnVR.onclick = () => startVR();
+// A standalone headset back in 2D: the session ended (visor off for a while,
+// Exit on the controller). The boot card is gone, so the way back is one big
+// button over the picture; the session and the room are untouched.
+const xrReturn = document.getElementById('xr-return');
+xrReturn?.addEventListener('click', async () => {
+  const ok = await startVR({ fallbackToDesktop: false });
+  if (!ok) hud.toast('VR 세션을 다시 열지 못했습니다', 'bad', '바이저를 쓴 채로 다시 눌러 보세요');
+});
 
 let xrOnboarded = false;
 engine.on('modechange', (m) => {
   hud.setXR(m === 'xr');
   desktop.enabled = m !== 'xr';
+  xrReturn?.classList.toggle('hidden', m === 'xr' || !HEADSET || spectator.enabled);
   if (m === 'xr') {
     // The rig is already standing at the spawn the site nominated (or wherever
     // the desktop walk left it). This used to reset it to (0, 0, 5) -- the
@@ -2541,6 +2689,7 @@ window.AAF = {
   // The pairing flow, for the smoke test and the console: no reloads in it.
   joinByCode, joinRoom, startVR,
   abortTask, goToNextBay, goToStation, stepCard, tryStartNearby, toggleScreenRecording, screenRecording,
+  audio, setUiScale, setHighContrast, setVignette,
   view, setEyeOffset, setTurnMode, setHandedness,
   walk: {
     test: (x, z) => (walkTest ? walkTest(x, z) : true),
@@ -2548,7 +2697,7 @@ window.AAF = {
     setTest(fn) { walkTest = fn; },
     get bounds() { return walkBounds; },
   },
-  panels: { capturePanel, annotatePanel, datasetPanel, cameraPanel, keyboard, wristMenu },
+  panels: { capturePanel, annotatePanel, datasetPanel, cameraPanel, settingsPanel, keyboard, wristMenu },
 };
 
 // `?smoke=xr` runs the headset smoke test on boot and leaves its verdict in

@@ -47,6 +47,25 @@ export const C = {
   rust: '#c8703a',
 };
 
+const C_BASE = { ...C };
+const C_HIGH = {
+  text: '#ffffff',
+  dim: '#e6e2d4',
+  faint: 'rgba(230,226,212,0.85)',
+  rim: 'rgba(255,255,255,0.55)',
+  line: 'rgba(255,255,255,0.35)',
+  sheet: 'rgba(0,0,0,0.5)',
+  sheetHot: 'rgba(255,176,46,0.3)',
+};
+
+/**
+ * Swap the ink for a brighter set on a darker glass. The palette object is
+ * shared by every panel, so a repaint is all it takes to apply.
+ */
+export function setHighContrast(on) {
+  Object.assign(C, on ? C_HIGH : C_BASE);
+}
+
 // A headset browser has no webfonts installed and no time to wait for one, so
 // the stack ends at whatever Korean face the platform actually ships.
 const KO = '"Pretendard","Noto Sans KR","Malgun Gothic","Apple SD Gothic Neo","Nanum Gothic"';

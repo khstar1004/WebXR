@@ -85,16 +85,23 @@
         <span id="boot-make-text">이 PC에 세션을 열고 5자리 인증코드를 받습니다</span>
       </div>
       <form class="bp-enter" id="boot-enter">
-        <input id="boot-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="인증코드 5자리" autocomplete="off" spellcheck="false">
+        <input id="boot-code" type="text" aria-label="인증코드 5자리" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="인증코드 5자리" autocomplete="off" spellcheck="false">
         <button id="boot-code-go" type="submit">접속</button>
         <span id="boot-code-text">받은 코드를 넣으면 같은 세션에 들어갑니다</span>
+        <!-- headset only: laser targets instead of the system keyboard -->
+        <div class="bp-pad" id="boot-pad" aria-label="인증코드 키패드">
+          <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+          <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+          <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+          <button type="button" data-k="del">⌫</button><button type="button" data-k="0">0</button><button type="button" data-k="clr">지움</button>
+        </div>
       </form>
     </div>
 
     <div class="boot-party" id="boot-party">
       <span id="boot-party-text">협업 세션 연결 중…</span>
       <span class="bp-tools">
-        <input id="boot-room" type="text" maxlength="24" placeholder="방 이름" autocomplete="off" spellcheck="false">
+        <input id="boot-room" type="text" aria-label="방 이름" maxlength="24" placeholder="방 이름" autocomplete="off" spellcheck="false">
         <button id="boot-join" type="button">입장</button>
         <button id="boot-copy" type="button">초대 링크</button>
         <button id="boot-copy-watch" type="button" title="두 번째 모니터용 · 열자마자 관전으로 들어갑니다">모니터 링크</button>
@@ -132,7 +139,7 @@
   <!-- the session code, kept on screen so the other device can read it off this one -->
   <div id="session-code" class="hidden"><span>세션 코드</span><b>—</b></div>
   <!-- the audience's caption while this screen watches a headset -->
-  <div id="lower-third" class="hidden">
+  <div id="lower-third" class="hidden" role="status" aria-live="off">
     <div class="lt-sig">LIVE</div>
     <div class="lt-body">
       <div class="lt-main"><b class="lt-name">—</b><span class="lt-mode"></span><i class="lt-mic hidden">MIC</i><span class="lt-task"></span></div>
@@ -164,7 +171,7 @@
   <div id="site-tag"><i></i><b>판교 데이터 수집 FAB</b><span>PANGYO DATA COLLECTION FAB · PG-FAB</span></div>
 
   <!-- top-left: current task -->
-  <div id="task-panel" class="panel hidden">
+  <div id="task-panel" class="panel hidden" role="region" aria-label="현재 임무">
     <div class="tp-head">
       <span class="tp-id">TASK</span>
       <span class="tp-title">—</span>
@@ -175,7 +182,7 @@
   </div>
 
   <!-- top-right: live data factory readout -->
-  <section id="data-panel" class="panel">
+  <section id="data-panel" class="panel" aria-label="수집 로거">
     <header class="p-head">
       <span class="p-rail"></span>
       <h2>수집 로거</h2>
@@ -191,10 +198,12 @@
   </section>
 
   <!-- bottom-center: contextual prompt -->
-  <div id="prompt" class="hidden"></div>
+  <div id="prompt" class="hidden" role="toolbar" aria-label="조작 안내"></div>
+  <!-- headset only: the way back in after the XR session ended (visor off, Exit) -->
+  <button id="xr-return" class="hidden" type="button"><b>VR로 다시 입장</b><small>바이저를 쓴 채로 여기를 누르세요 · 세션은 그대로입니다</small></button>
 
   <!-- center: toast -->
-  <div id="toast-wrap"></div>
+  <div id="toast-wrap" role="status" aria-live="polite"></div>
 
   <!-- mission list (Tab) -->
   <div id="mission-list" class="hidden">
@@ -209,7 +218,7 @@
   </div>
 
   <!-- task complete card -->
-  <div id="result" class="hidden">
+  <div id="result" class="hidden" role="dialog" aria-modal="true" aria-label="임무 결과">
     <div class="rs-card">
       <div class="rs-rank">A</div>
       <h3>임무 완료</h3>

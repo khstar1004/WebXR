@@ -274,11 +274,16 @@ export class Panel3D {
 
   /* ---- geometry helpers --------------------------------------------- */
 
+  /** Multiplies every window's size: the visitor's "bigger, please". */
+  static uiScale = 1;
+  /** Opaque glass, for the visitor who cannot read text over a room. */
+  static highContrast = false;
+
   get w() {
-    return this.width * this.scale;
+    return this.width * this.scale * Panel3D.uiScale;
   }
   get h() {
-    return this.height * this.scale;
+    return this.height * this.scale * Panel3D.uiScale;
   }
 
   setScale(s) {
@@ -330,7 +335,7 @@ export class Panel3D {
     const e = this._anim;
     // A little overshoot on the way open only.
     const s = this.scale * (0.9 + 0.1 * e) * (1 + 0.05 * Math.sin(Math.PI * e) * want) * (1 + 0.028 * this._lift);
-    this.group.scale.setScalar(s);
+    this.group.scale.setScalar(s * Panel3D.uiScale);
 
     const u = this.mat.uniforms;
     if (u) {
@@ -341,7 +346,7 @@ export class Panel3D {
       this.mat.opacity = e;
     }
     this.glow.material.opacity = e * (0.42 + 0.3 * this._focusK + 0.25 * this._lift);
-    this.back.material.opacity = 0.82 * e;
+    this.back.material.opacity = (Panel3D.highContrast ? 0.97 : 0.82) * e;
 
     this._blink = (this._blink + dt) % 1.06;
     this.tick?.(dt, t);

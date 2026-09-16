@@ -28,9 +28,7 @@ const ITEMS = [
   { id: 'cameras', label: '센서 피드', sub: 'SENSORS', color: C.rust },
   { id: 'peer', label: '동료에게', sub: 'GO TO PEER', color: C.warn },
   { id: 'voice', label: '음성 대화', sub: 'VOICE / MUTE', color: C.ok },
-  { id: 'eye_down', label: '시점 낮게', sub: 'EYE −5 CM · X', color: C.sand },
-  { id: 'eye_up', label: '시점 높게', sub: 'EYE +5 CM · Y', color: C.sand },
-  { id: 'turn', label: '회전 방식', sub: 'SMOOTH / SNAP · A', color: C.dim },
+  { id: 'settings', label: '보기 · 접근성', sub: '크기 · 고대비 · 회전 · 시점', color: C.sand },
   { id: 'recenter', label: '창 정렬', sub: 'RECENTER', color: C.dim },
 ];
 

@@ -88,6 +88,16 @@ kbd{font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;color:v
 /* spectating: the picture is somebody else's, so no reticle */
 #hud.spectate #crosshair{display:none}
 #hud.spectate #rs-retry{display:none}
+/* ---------- accessibility ---------- */
+/* the same scale the 3D windows get, so a visitor's choice reaches the monitor too */
+#hud{zoom:var(--ui-scale,1)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+/* high contrast: brighter ink on opaque glass (from the settings panel, or the OS) */
+html.hc{--dim:#e6e2d4;--line:rgba(255,255,255,.4);--pane:rgba(0,0,0,.94)}
+html.hc #hud .panel,html.hc #prompt,html.hc #lower-third,html.hc .toast,html.hc #help-overlay,html.hc #session-code{background:rgba(0,0,0,.94)}
+html.hc #hud .panel,html.hc #lower-third,html.hc #prompt{border-color:rgba(255,255,255,.5)}
+@media (prefers-contrast:more){:root{--dim:#e6e2d4;--line:rgba(255,255,255,.4)}}
+@media (prefers-reduced-motion:reduce){#lower-third .lt-sig::before,#hud.recording::after{animation:none}}
 /* the monitor's key list */
 #help-overlay{position:absolute;left:50%;top:50%;translate:-50% -50%;width:min(560px,92vw);padding:22px 26px;
   border:1px solid var(--line);border-radius:8px;background:rgba(10,14,12,.92);backdrop-filter:blur(8px);color:var(--ink);
@@ -159,6 +169,24 @@ body.cursor-idle{cursor:none}
 .boot-pair .bp-link{color:var(--ink);font-size:13px;letter-spacing:.02em;user-select:all}
 .boot-pair .bp-alt{opacity:.7}
 .boot-pair.pair-want .bp-enter{border-color:var(--acc);box-shadow:0 0 0 1px rgba(255,176,46,.25)}
+/* the headset's keypad: laser targets instead of the system keyboard, which
+   only comes up on a tap and covers half the card */
+.bp-pad{display:none;grid-template-columns:repeat(3,1fr);gap:8px;width:100%;margin-top:6px}
+#boot.headset .bp-pad{display:grid}
+/* a headset never makes the session; the keypad gets the whole row */
+#boot.headset .boot-pair{grid-template-columns:1fr}
+#boot.headset .bp-make{display:none}
+#boot.headset .bp-enter{flex-direction:column;align-items:stretch}
+#boot.headset .bp-enter input{width:auto;align-self:stretch}
+#boot.headset .bp-enter #boot-code-go{display:none}
+.bp-pad button{font-size:22px;padding:14px 0;text-align:center}
+.bp-pad button[data-k=del],.bp-pad button[data-k=clr]{font-size:15px}
+/* the headset's way back in after the XR session ended */
+#xr-return{position:absolute;left:50%;top:50%;translate:-50% -50%;appearance:none;cursor:pointer;color:var(--ink);
+  background:rgba(10,15,20,.88);border:2px solid var(--acc);border-radius:8px;padding:24px 36px;text-align:center;
+  font:inherit;z-index:30;box-shadow:0 0 24px rgba(255,176,46,.25)}
+#xr-return b{display:block;font-size:24px;margin-bottom:8px}
+#xr-return small{font-family:var(--mono);font-size:12px;color:var(--dim)}
 #session-code{position:absolute;left:50%;top:var(--gutter,18px);translate:-50% 0;display:flex;align-items:center;gap:10px;
   padding:6px 12px;border:1px solid var(--line);border-radius:4px;background:rgba(10,15,20,.72);font-family:var(--mono);
   font-size:11px;letter-spacing:.08em;color:var(--dim);pointer-events:none}
