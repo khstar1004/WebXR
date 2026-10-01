@@ -362,6 +362,22 @@ async function writePrototype(id, glbPath, cls) {
 const meta = JSON.parse(await readFile(join(SRC, 'terrain.json'), 'utf8'));
 const field = new Heightfield(meta, new Int16Array((await readFile(join(SRC, meta.heights.file))).buffer.slice(0)), meta.surfaces ? new Uint8Array(await readFile(join(SRC, meta.surfaces.file))) : null);
 F = twinFrame(meta.bounds);
+// `--as-webxr`: the field as this app draws it rather than as the twin has
+// it -- the pads under the stations, the spawn and the boards levelled into
+// the ground, and what stood on them cleared (`Terrain._prepareGround`,
+// `Terrain._loadModels`). For checking WebXR samples against the stage
+// (`npm run synth:compare`); for simulation, the twin's own ground is the one.
+const AS_WEBXR = process.argv.includes('--as-webxr');
+let onPad = () => false;
+if (AS_WEBXR) {
+  const { YANGPYEONG, TerrainSite } = await import('../src/world/Terrain.js');
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  const clear = [...live.spec.pads, { x: live.spec.spawn[0], z: live.spec.spawn[1], r: 5.5 }];
+  onPad = (x, z) => clear.some((p) => Math.hypot(p.x - x, p.z - z) < p.r + 1.2);
+}
 await rm(OUT, { recursive: true, force: true });
 await mkdir(join(OUT, 'models'), { recursive: true });
 await mkdir(join(OUT, 'textures'), { recursive: true });
@@ -422,7 +438,7 @@ const shipped = (id) => !!meta.models[id];
 const kindOf = (id) => meta.scatter.models.find((x) => x.id === id)?.kind || 'installation';
 const byModel = new Map();
 const push = (id, x, z, h, yaw, src) => {
-  if (!shipped(id)) return;
+  if (!shipped(id) || onPad(x, z)) return;
   if (!byModel.has(id)) byModel.set(id, []);
   byModel.get(id).push([x, z, h, yaw, src]);
 };
@@ -803,7 +819,8 @@ if (mk?.h) {
       `            ${apiSchemas(semanticSchemas)}`,
       `        )`,
       `        {`,
-      semanticAttrs('structure', '            '),
+      // As SyntheticCapture labels it: the range marker is part of the range.
+      semanticAttrs('range_target', '            '),
       `            uniform token axis = "Z"`,
       `            double radius = ${f6((mk.r || 0.25) * 0.8)}`,
       `            double height = ${f6(mk.h)}`,
@@ -882,6 +899,7 @@ Z up, metres, X east, Y north, origin at the block centre. See customLayerData w
   `            string note = ${str(frame.note)}`,
   '        }',
   `        string "webxr:source" = ${str(meta.source)}`,
+  `        string "webxr:variant" = ${str(AS_WEBXR ? 'webxr (station pads levelled and cleared)' : 'twin')}`,
   `        string "webxr:sun" = ${str(`${DATE} ${TIME} KST, altitude ${sunAt.altitudeDeg.toFixed(1)}°, azimuth ${sunAt.azimuthDeg.toFixed(1)}°`)}`,
   '    }',
   ')',
@@ -979,6 +997,7 @@ await copyFile(join(SRC, 'CREDITS.md'), join(OUT, 'CREDITS.md')).catch(() => {})
 
 const manifest = {
   stage: 'yangpyeong.usda',
+  variant: AS_WEBXR ? 'webxr: station pads levelled and cleared, as the WebXR field draws it' : 'twin',
   frame,
   grid: { source: meta.grid, step: STEP, vertsPerSide: gridN },
   ground: {

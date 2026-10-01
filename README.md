@@ -953,6 +953,20 @@ Semantic·Instance Label)" 항목입니다. 라벨은 픽셀 추정이 아니라
   이제 캡처는 카메라 위치로 숲을 다시 고르고, 바뀌었으면 버리는 렌더를 한 번 먼저 합니다.
   rnd008의 수목 픽셀은 12.7k → 49.7k, 암석은 0 → 26k가 됐습니다. `test:synth`가 순간이동 직후 첫 RGB와 둘째 RGB가 같은지 확인합니다.
   **이전에 만든 배치는 다시 생성하는 것이 좋습니다.**
+- **배치 검증 — 같은 트윈을 다른 렌더러로** (`npm run synth:compare -- --batch dataset-synthetic --stage dist/isaac/yangpyeong-webxr`, `tools/compare-usd.mjs`):
+  배치의 모든 표본에 대해 같은 시점·리그의 USD 카메라로 Blender(Cycles, `tools/blender/usd_labels.py`)가 스테이지의 클래스 맵과 시야 깊이를 렌더해 비교합니다.
+  표본마다 클래스 일치율, **30 m 이내 일치율**(그보다 멀면 WebXR이 가벼운 원거리 나무 모델을 쓰므로 따로 봄), 클래스별 IoU, 깊이 상대오차(중앙값·90 %)를 냅니다.
+  30 m 이내 일치율이 0.85 미만이거나 전체가 0.8 미만인 표본은 플래그하고, WebXR | 스테이지 클래스 그림을 나란히 남깁니다(`compare-usd/report.json`).
+  트윈에 없는 것(스테이션 장비 · 과업 물체 · 손 · 외곽 배경)과 촬영 시각이 다른 움직이는 객체는 비교에서 뺍니다.
+  준비 순서는 다음과 같습니다.
+  1. `npm run actors:tracks -- --views <배치와 같은 수> --seed <같은 시드>`
+  2. `npm run export:isaac -- --actors dist/isaac/actors --width W --height H --as-webxr --out dist/isaac/yangpyeong-webxr`
+     - `--as-webxr`는 WebXR처럼 스테이션 패드를 평탄화하고 그 위를 비운 변형입니다. 기본 내보내기는 트윈 그대로라 패드 위 방호벽이 남고 패드 깊이가 다릅니다.
+
+  **검증한 결과** (640×400, 맑음 5월 13시, 18표본):
+  - 결함 수정 전 배치에서는 순간이동 결함 표본 3개(rnd008 두 리그 · bay07 휴머노이드)만 플래그됩니다. rnd008의 30 m 이내 일치율은 0.66–0.70입니다.
+  - 수정 후 배치는 플래그 0, 30 m 이내 평균 일치율 0.982, 깊이 오차 중앙값 0.0–0.3 %입니다.
+  - `npm run test:compare`가 작은 배치(9표본)로 이 과정 전체를 확인합니다. Blender가 없으면 건너뜁니다(`BLENDER=<경로>`).
 - **LeRobot 변환**: `node tools/to-lerobot.mjs session.jsonl out --synthetic yp-synthetic-*.jsonl` —
   필드 세션이면 프레임 표에 `observation.terrain`(고도·경사·노면) · `observation.field`(기동성 4종 ·
   중계소 · GNSS 측위·HDOP·위성 수) · `observation.env`(시정·강수·…·태양 고도·조도·착엽률·기온) 열이

@@ -37,6 +37,8 @@ const SUITES = [
         ['batch', [node, 'dev/batch-smoke.mjs']],
         // The moving actors recorded off the field onto the Isaac stage (twice: same ticks, same run).
         ['actors', [node, 'dev/isaac-actors-smoke.mjs']],
+        // A small WebXR batch against Blender's render of the same stage (skips without Blender).
+        ['compare', [node, 'dev/compare-smoke.mjs']],
       ]),
 ];
 

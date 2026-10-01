@@ -41,6 +41,8 @@
     "test:isaac": "node dev/isaac-smoke.mjs",
     "actors:tracks": "node tools/actor-tracks.mjs",
     "test:isaac-actors": "node dev/isaac-actors-smoke.mjs",
+    "synth:compare": "node tools/compare-usd.mjs",
+    "test:compare": "node dev/compare-smoke.mjs",
     "test": "node dev/test-all.mjs",
     "test:data": "node dev/data-smoke.mjs"
   },
