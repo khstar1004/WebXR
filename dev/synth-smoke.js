@@ -140,6 +140,14 @@ export async function run() {
   check("a tree's instance id is its row in the twin's scatter", projErr < 0.12, `${block.model}#${row} · ${n} px · centroid off by ${(projErr * 100).toFixed(1)}% of width`);
   } else check("a tree's instance id is its row in the twin's scatter", false, `id ${treeId} in no scatter block`);
 
+  // The labels follow the picture's leaves: drop them and the tree pixels go.
+  const leafWas = T._leafOn.value;
+  T._leafOn.value = 0;
+  const bare = S.capture({ width: W, height: H }).meta.semantic.histogram.tree;
+  T._leafOn.value = leafWas;
+  const full = S.capture({ width: W, height: H }).meta.semantic.histogram.tree;
+  check('labels and depth keep the leaves the picture keeps, and drop the ones it drops', bare < full * 0.6, `tree px ${full} in leaf -> ${bare} bare`);
+
   // Step half a metre and look again: the same tree keeps its id.
   A.desktop.teleport(sp.x + (dx / len) * 1.1, sp.z + (dz / len) * 1.1, p.x, p.z);
   await sleep(600);
@@ -198,6 +206,9 @@ export async function run() {
   const wrist = S.capture({ width: 160, height: 100, rig: 'wrist_right' });
   check('a wrist rig gives a view or declines without one', wrist === null || wrist.meta.depth.valid_px > 0, wrist ? 'view' : 'no tracked hand');
   const n0 = S.capture({ width: 160, height: 100 });
+  const th = n0.meta.thermal;
+  const thC = [...S.last.thermal].filter((v) => v).map((v) => v / 100 - 273.15);
+  check('a sample carries an LWIR channel with the sky colder than the ground', !!n0.thermal_ck_u16_b64 && !!n0.thermal_preview_png && thC.length === 160 * 100 && th.mean_c_by_class.void < th.mean_c_by_class.terrain, JSON.stringify(th.mean_c_by_class));
   const near = [...S.last.depth].filter((v) => v && v < 1000).length;
   check('the noisy depth keeps only what a stereo sensor returns', n0.meta.depth_noisy.valid_px > 0 && n0.meta.depth_noisy.valid_px <= near && !!n0.depth_noisy_cm_u16_b64, `${n0.meta.depth_noisy.valid_px} of ${near} in-range px`);
   check('still no shader errors', errors.length === 0, errors[0] || '');

@@ -58,7 +58,7 @@
  * session) unpacks each sample beside the episode it was captured in:
  *
  *   synthetic/chunk-000/episode_000000/sample_000_rgb.png
- *   ..._depth_cm.npy  ..._depth_noisy_cm.npy  ..._class.npy  ..._instance.npy
+ *   ..._depth_cm.npy  ..._depth_noisy_cm.npy  ..._thermal_ck.npy  ..._class.npy  ..._instance.npy
  *   meta/synthetic.jsonl   one row per sample: episode, nearest frame, rig,
  *                          intrinsics, pose, class histogram, files
  *   meta/synthetic_classes.json
@@ -473,6 +473,7 @@ if (SYNTH) {
     };
     await put('depth_cm.npy', npy(u16(r.depth_cm_u16_b64), [H, W], '<u2'));
     if (r.depth_noisy_cm_u16_b64) await put('depth_noisy_cm.npy', npy(u16(r.depth_noisy_cm_u16_b64), [H, W], '<u2'));
+    if (r.thermal_ck_u16_b64) await put('thermal_ck.npy', npy(u16(r.thermal_ck_u16_b64), [H, W], '<u2'));
     await put('class.npy', npy(new Uint8Array(raw(r.class_u8_b64)), [H, W], '|u1'));
     await put('instance.npy', npy(u16(r.instance_u16_b64), [H, W], '<u2'));
     synthRows.push({
@@ -486,6 +487,7 @@ if (SYNTH) {
       camera: r.meta.camera,
       depth: r.meta.depth,
       depth_noisy: r.meta.depth_noisy || null,
+      thermal: r.meta.thermal || null,
       histogram: r.meta.semantic?.histogram || null,
       files,
     });
@@ -495,7 +497,7 @@ if (SYNTH) {
     samples: synthRows.length,
     index: 'meta/synthetic.jsonl',
     classes: 'meta/synthetic_classes.json',
-    channels: { rgb: 'png sRGB', depth_cm: 'npy uint16 (H,W) view depth cm, 0 = none', depth_noisy_cm: 'npy uint16, simulated stereo RGB-D', class: 'npy uint8 class id', instance: 'npy uint16 instance id' },
+    channels: { rgb: 'png sRGB', depth_cm: 'npy uint16 (H,W) view depth cm, 0 = none', depth_noisy_cm: 'npy uint16, simulated stereo RGB-D', thermal_ck: 'npy uint16 LWIR apparent temperature, centikelvin (approximation, see meta)', class: 'npy uint8 class id', instance: 'npy uint16 instance id' },
   };
 }
 

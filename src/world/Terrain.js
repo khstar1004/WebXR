@@ -1360,6 +1360,11 @@ export class TerrainSite {
     return { ...pos, minute, lux, phase, optical: opticalImpact(lux, w.visibility) };
   }
 
+  /** Cloud cover of the current preset, 0..1 (what the illuminance and the sky see). */
+  get cloudCover() {
+    return CLOUD[this.weather.preset] ?? 0.5;
+  }
+
   /** The season on the field clock's date: leaf cover, canopy colour, air temperature. */
   get season() {
     const doy = this.clock.doy;

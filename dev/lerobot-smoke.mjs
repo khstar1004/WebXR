@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { noisyDepth, DEPTH_SENSOR } from '../src/viz/SyntheticCapture.js';
+import { surfaceTemperature, thermalImage } from '../src/viz/Thermal.js';
 
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -58,6 +59,29 @@ const check = (name, ok, detail = '') => {
   check('speckle dropout is about the stated rate', Math.abs(1 - kept - DEPTH_SENSOR.speckle) < 0.004, `${((1 - kept) * 100).toFixed(1)}% dropped`);
 }
 
+/* ---- the thermal channel -------------------------------------------------- */
+{
+  const noon = { airC: 20, sunAltDeg: 55, cloud: 0.1, snowCover: 0, wet: 0, visibilityM: 400 };
+  const night = { ...noon, sunAltDeg: -20 };
+  check('sunlit soil runs well above the air at noon', surfaceTemperature(1, noon) > noon.airC + 8, `${surfaceTemperature(1, noon).toFixed(1)} C at air 20`);
+  check('...and below it under a clear night sky', surfaceTemperature(1, night) < night.airC);
+  check('rock gives back the day: warmer than soil at night', surfaceTemperature(5, night) > surfaceTemperature(1, night));
+  check('vegetation stays near the air', Math.abs(surfaceTemperature(3, noon) - noon.airC) < 2);
+  check('snow never reads above 0 C', surfaceTemperature(14, { ...noon, airC: 6 }) <= 0);
+  check('the clear sky is cold in LWIR', surfaceTemperature(0, noon) < noon.airC - 15);
+  check('a robot and a hand stand out from the night ground', surfaceTemperature(9, night) > surfaceTemperature(1, night) + 10 && surfaceTemperature(10, night) > 30);
+  check('a slope facing the sun is warmer than one facing away', surfaceTemperature(1, noon, 1) > surfaceTemperature(1, noon, 0.2) + 5);
+  const W = 4;
+  const H = 1;
+  const img = thermalImage(
+    { cls: new Uint8Array([1, 1, 1, 0]), inst: new Uint16Array(4), depth: Uint16Array.from([200, 20000, 60000, 0]), width: W, height: H, fx: 2, fy: 2, cx: 2, cy: 0.5, position: [0, 2, 0], quaternion: [0, 0, 0, 1] },
+    { ...noon, visibilityM: 60 },
+    { seed: 3 },
+  );
+  const c = [...img.cK].map((v) => v / 100 - 273.15);
+  check('distance pulls the reading toward the air', c[0] > c[1] && c[1] > c[2] && Math.abs(c[2] - noon.airC) < Math.abs(c[0] - noon.airC), c.slice(0, 3).map((v) => v.toFixed(1)).join(' > '));
+}
+
 /* ---- the converter, end to end --------------------------------------- */
 {
   const dir = await mkdtemp(path.join(tmpdir(), 'lerobot-smoke-'));
@@ -95,6 +119,7 @@ const check = (name, ok, detail = '') => {
     rgb_png: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==',
     depth_cm_u16_b64: b64(depth),
     depth_noisy_cm_u16_b64: b64(depth),
+    thermal_ck_u16_b64: b64(Uint16Array.from({ length: W * H }, () => 29315)),
     class_u8_b64: b64(cls),
     instance_u16_b64: b64(inst),
   });
@@ -139,6 +164,9 @@ const check = (name, ok, detail = '') => {
   check('class and instance arrays carry the labels', /'\|u1'/.test(cn.hdr) && cn.body[0] === 1 && cn.body[39] === 3 && ivv[39] === 412);
   const png = await readFile(path.join(out, index[0].files.rgb));
   check('the RGB is written as the PNG it came as', png.subarray(1, 4).toString('latin1') === 'PNG');
+  const th = await readNpy(index[0].files.thermal_ck);
+  const thv = new Uint16Array(th.body.buffer.slice(th.body.byteOffset, th.body.byteOffset + th.body.byteLength));
+  check('the thermal channel is written in centikelvin', /'<u2'/.test(th.hdr) && thv[0] === 29315);
   await rm(dir, { recursive: true, force: true });
 }
 

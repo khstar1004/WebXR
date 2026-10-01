@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { thermalImage, ironbow, THERMAL_SENSOR } from './Thermal.js';
 
 /**
  * Synthetic perception frames off the 양평 twin: RGB, metric depth, semantic
@@ -24,8 +25,10 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
  *    id is the same in every frame and points back to the twin.
  * No MSAA on the label targets, so no pixel is ever a blend of two ids.
  *
- * Known gap, stated in every frame's meta: trees are labelled without their
- * wind sway (a few centimetres at the crown tips).
+ * The flat passes keep what the picture's own materials cut away -- the leaf
+ * cards' alpha and the season's leaf thinning -- so a crown is the same shape
+ * in the labels, the depth and the RGB. Known gap, stated in every frame's
+ * meta: trees are labelled without their wind sway (a few cm at the tips).
  */
 
 /** Fixed class table. Ids are stable across sessions; append, never renumber. */
@@ -145,13 +148,63 @@ const DEPTH_FS = /* glsl */ `
 `;
 
 /**
+ * What of a surface's own transparency the flat passes must keep: an
+ * alpha-tested texture (leaf cards are mostly air), and the season's leaf
+ * thinning (`Terrain`'s clumped discard). Without it the labels and the depth
+ * filled whole leaf cards and kept winter crowns the picture had dropped.
+ */
+function cutOf(mat, leafOn) {
+  const m = Array.isArray(mat) ? mat[0] : mat;
+  if (!m) return null;
+  const map = m.alphaTest > 0 && m.map ? m.map : null;
+  const leaf = !!m.userData?.leaf && !!leafOn;
+  if (!map && !leaf) return null;
+  if (map) map.updateMatrix();
+  return { map, test: m.alphaTest || 0.5, leaf, leafOn, key: `${map ? map.uuid : '-'}|${leaf ? 1 : 0}` };
+}
+
+const CUT_VS_DECL = 'varying vec2 vCutUv;\nvarying vec3 vLeafCell;\nuniform mat3 uCutUvT;';
+const CUT_VS_MAIN = `
+        vCutUv = (uCutUvT * vec3(uv, 1.0)).xy;
+        #ifdef USE_INSTANCING
+        vLeafCell = floor(position * 6.0) + mod(floor(instanceMatrix[3].xyz), 97.0) * 7.0;
+        #else
+        vLeafCell = floor(position * 6.0);
+        #endif`;
+const CUT_FS_DECL = 'varying vec2 vCutUv;\nvarying vec3 vLeafCell;\nuniform sampler2D uCutMap;\nuniform float uCutTest;\nuniform float uHasMap;\nuniform float uLeafOn;';
+// The same hash and threshold as the picture's leaf shader (Terrain prepareModel).
+const CUT_FS_MAIN = `
+        if (uHasMap > 0.5 && texture2D(uCutMap, vCutUv).a < uCutTest) discard;
+        {
+          vec3 hp = fract(vLeafCell * 0.1031);
+          hp += dot(hp, hp.zyx + 31.32);
+          if (uLeafOn < 0.999 && fract((hp.x + hp.y) * hp.z) > uLeafOn) discard;
+        }`;
+const cutUniforms = (cut) => ({
+  uCutMap: { value: cut?.map || null },
+  uCutTest: { value: cut?.test ?? 0.5 },
+  uHasMap: { value: cut?.map ? 1 : 0 },
+  uCutUvT: { value: cut?.map ? cut.map.matrix : new THREE.Matrix3() },
+  uLeafOn: cut?.leaf ? cut.leafOn : { value: 1 },
+});
+
+function depthMaterial(cut = null) {
+  return new THREE.ShaderMaterial({
+    uniforms: cutUniforms(cut),
+    vertexShader: DEPTH_VS.replace('varying float vDepth;', `varying float vDepth;\n${cut ? CUT_VS_DECL : ''}`).replace('vDepth = -mvPosition.z;', `vDepth = -mvPosition.z;${cut ? CUT_VS_MAIN : ''}`),
+    fragmentShader: DEPTH_FS.replace('varying float vDepth;', `varying float vDepth;\n${cut ? CUT_FS_DECL : ''}`).replace('void main() {', `void main() {${cut ? CUT_FS_MAIN : ''}`),
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
  * One label material per (class, instance) for plain meshes, one per
  * instanced mesh (instance = base + its scatter row), and the terrain's own,
  * which splits road from ground on the baked `road` attribute.
  */
-function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, ground = 1, road = 2 }) {
+function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, ground = 1, road = 2, cut = null }) {
   return new THREE.ShaderMaterial({
-    uniforms: { uCls: { value: cls }, uInst: { value: inst } },
+    uniforms: { uCls: { value: cls }, uInst: { value: inst }, ...cutUniforms(cut) },
     vertexShader: /* glsl */ `
       #include <common>
       #include <skinning_pars_vertex>
@@ -160,6 +213,7 @@ function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, 
       varying float vInst;
       varying float vRoad;
       uniform float uInst;
+      ${cut ? CUT_VS_DECL : ''}
       void main() {
         #include <skinbase_vertex>
         #include <begin_vertex>
@@ -167,13 +221,16 @@ function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, 
         #include <project_vertex>
         vInst = ${instanced ? 'uInst + instIndex' : 'uInst'};
         vRoad = ${terrain ? 'road' : '0.0'};
+        ${cut ? CUT_VS_MAIN : ''}
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uCls;
       varying float vInst;
       varying float vRoad;
+      ${cut ? CUT_FS_DECL : ''}
       void main() {
+        ${cut ? CUT_FS_MAIN : ''}
         float cls = ${terrain ? `vRoad > 0.5 ? ${road.toFixed(1)} : ${ground.toFixed(1)}` : 'uCls'};
         float id = floor(vInst + 0.5);
         float hi = floor(id / 256.0);
@@ -221,7 +278,7 @@ export class SyntheticCapture {
     this.dropped = 0;
     this._acc = 0;
     this._cam = new THREE.PerspectiveCamera(62, 1.6, 0.05, 520);
-    this._depthMat = new THREE.ShaderMaterial({ vertexShader: DEPTH_VS, fragmentShader: DEPTH_FS, side: THREE.DoubleSide });
+    this._depthMat = depthMaterial();
   }
 
   /**
@@ -341,12 +398,26 @@ export class SyntheticCapture {
     scene.background = null;
     r.setClearColor(0x000000, 0);
 
-    scene.overrideMaterial = this._depthMat;
+    const leafOn = this.terrain._leafOn;
+    const depthMats = new Map();
+    const dSwap = [];
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const cut = cutOf(o.material, leafOn);
+      let m = this._depthMat;
+      if (cut) {
+        m = depthMats.get(cut.key);
+        if (!m) depthMats.set(cut.key, (m = depthMaterial(cut)));
+      }
+      dSwap.push([o, o.material]);
+      o.material = m;
+    });
     r.setRenderTarget(rawRT);
     r.clear();
     r.render(scene, cam);
     const depthPx = read(rawRT);
-    scene.overrideMaterial = null;
+    for (const [o, m] of dSwap) o.material = m;
+    for (const m of depthMats.values()) m.dispose();
 
     const { plan, table, objects } = this._plan();
     // The ground class is the site's own surface rule: snow, ice, mud or bare.
@@ -359,12 +430,16 @@ export class SyntheticCapture {
     scene.traverse((o) => {
       if (!o.isMesh) return;
       const p = plan.get(o);
+      const cut = cutOf(o.material, leafOn);
       let m;
-      if (!p) m = mats.get('equip') || mats.set('equip', labelMaterial({ cls: 7 })).get('equip');
-      else {
-        const key = p.terrain ? `terrain|${ground}|${road}` : `${p.cls}|${p.inst}|${!!p.instanced}`;
+      if (!p) {
+        const key = `equip|${cut?.key ?? ''}`;
         m = mats.get(key);
-        if (!m) mats.set(key, (m = labelMaterial({ ...p, ground, road })));
+        if (!m) mats.set(key, (m = labelMaterial({ cls: 7, cut })));
+      } else {
+        const key = p.terrain ? `terrain|${ground}|${road}` : `${p.cls}|${p.inst}|${!!p.instanced}|${cut?.key ?? ''}`;
+        m = mats.get(key);
+        if (!m) mats.set(key, (m = labelMaterial({ ...p, ground, road, cut })));
       }
       if (o.isInstancedMesh && !o.geometry.getAttribute('instIndex')) m = voidMat;
       swapped.push([o, o.material]);
@@ -422,6 +497,23 @@ export class SyntheticCapture {
     const fy = height / 2 / Math.tan((cam.fov * Math.PI) / 360);
     const seed = (Date.now() ^ (this.count * 2654435761)) >>> 0;
     const noisy = noisyDepth(depth, width, height, fy, seed);
+    // LWIR from the same labels and depth, under the field's air, sun and sky.
+    const T = this.terrain;
+    const sun = T.sun;
+    const thermEnv = {
+      airC: tw.temperatureC ?? T.season?.temperatureC ?? 15,
+      sunAltDeg: sun?.altitudeDeg ?? 30,
+      sunDir: sun?.direction ?? [0, 1, 0],
+      cloud: T.cloudCover ?? 0.5,
+      snowCover: tw.snowCover || 0,
+      wet: tw.wet || 0,
+      visibilityM: tw.visibility || 400,
+    };
+    const thermal = thermalImage(
+      { cls, inst, depth, width, height, fx: fy, fy, cx: width / 2, cy: height / 2, position: cam.position.toArray(), quaternion: cam.quaternion.toArray() },
+      thermEnv,
+      { normalAt: (x, z) => T.field.normal(x, z), seed: seed ^ 0x9e3779b9 },
+    );
     let noisyValid = 0;
     for (let i = 0; i < N; i++) if (noisy[i]) noisyValid++;
     const meta = {
@@ -444,6 +536,14 @@ export class SyntheticCapture {
       },
       depth: { encoding: 'uint16 little-endian, centimetres along -Z (view depth), 0 = no hit', valid_px: valid, min_m: valid ? dMin / 100 : null, max_m: valid ? dMax / 100 : null },
       depth_noisy: { ...DEPTH_SENSOR, seed, valid_px: noisyValid, encoding: 'as depth; 0 = no return (range, edge, speckle)' },
+      thermal: {
+        ...THERMAL_SENSOR,
+        model: 'per-class surface temperature from air, sun, sky and aspect; path attenuation to air; an engineering approximation, not radiometric',
+        air_c: Math.round(thermEnv.airC * 10) / 10,
+        min_c: Math.round(thermal.minC * 10) / 10,
+        max_c: Math.round(thermal.maxC * 10) / 10,
+        mean_c_by_class: Object.fromEntries(Object.entries(thermal.byClass).map(([k, v]) => [CLASSES[k]?.name ?? k, v])),
+      },
       semantic: { encoding: 'uint8 class id per pixel (CLASSES)', classes: CLASSES.map(({ id, name, ko }) => ({ id, name, ko })), histogram: Object.fromEntries(CLASSES.map((c) => [c.name, hist[c.id]])) },
       instance: {
         encoding: 'uint16 little-endian instance id per pixel, 0 = none',
@@ -488,10 +588,24 @@ export class SyntheticCapture {
       semantic_preview_png: png(semImg),
       depth_cm_u16_b64: b64(new Uint8Array(depth.buffer)),
       depth_noisy_cm_u16_b64: b64(new Uint8Array(noisy.buffer)),
+      thermal_ck_u16_b64: b64(new Uint8Array(thermal.cK.buffer)),
+      thermal_preview_png: (() => {
+        const img = new Uint8ClampedArray(N * 4);
+        const lo = thermal.minC;
+        const span = Math.max(1, thermal.maxC - lo);
+        for (let i = 0; i < N; i++) {
+          const c = ironbow((thermal.cK[i] / 100 - 273.15 - lo) / span);
+          img[i * 4] = c[0];
+          img[i * 4 + 1] = c[1];
+          img[i * 4 + 2] = c[2];
+          img[i * 4 + 3] = 255;
+        }
+        return png(img);
+      })(),
       class_u8_b64: b64(cls),
       instance_u16_b64: b64(new Uint8Array(inst.buffer)),
     };
-    this.last = { meta, depth, noisy, cls, inst };
+    this.last = { meta, depth, noisy, cls, inst, thermal: thermal.cK };
     return sample;
   }
 
