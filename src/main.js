@@ -436,7 +436,7 @@ function applyFieldConditions() {
   const w = terrain.weather;
   // The captured HDRI is a midday sky: past dusk or before the sun is well up
   // it would put noon behind a dawn, so the sun-coloured dome stands in.
-  const capturedAllowed = !!capturedFieldSky && w.visibility >= 180 && w.dust < 0.2 && w.rainRate < 0.15 && w.preset !== 'night' && L.daySky !== false;
+  const capturedAllowed = !!capturedFieldSky && w.visibility >= 180 && w.dust < 0.2 && w.rainRate < 0.15 && w.preset !== 'night' && L.daySky !== false && w.precip !== 'snow' && w.precip !== 'sleet';
 
   engine.scene.fog ||= new THREE.Fog(L.fog.color, L.fog.near, L.fog.far);
   engine.scene.fog.color.set(L.fog.color);
@@ -2875,7 +2875,7 @@ engine.add((dt, t) => {
       const s = terrain.surfaceAt(hp.x, hp.z);
       hud.setField(
         `고도 ${terrain.groundY(hp.x, hp.z).toFixed(1)} m · 경사 ${Math.round(terrain.slopeAt(hp.x, hp.z) * 57.3)}° · ` +
-          `노면 ${s === 'road' ? '도로' : s === 'mud' ? '진흙' : '야지'} · ${terrain.weather.ko} · 시정 ${Math.round(terrain.weather.visibility)} m${terrain.conditionEvent ? ` · ${terrain.conditionEvent.ko}` : ''}`,
+          `노면 ${s === 'road' ? '도로' : s === 'mud' ? '진흙' : s === 'snow' ? '적설' : s === 'ice' ? '빙판' : '야지'} · ${terrain.weather.ko} · 시정 ${Math.round(terrain.weather.visibility)} m${terrain.conditionEvent ? ` · ${terrain.conditionEvent.ko}` : ''}`,
       );
     }
   }

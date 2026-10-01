@@ -241,4 +241,21 @@ export function temperatureAt(doy, sunAltitudeDeg, cloudCover) {
   return annual + range * (drive - 0.45);
 }
 
+/**
+ * What falls, and what lies (the twin's `environment-model.ts`): the air
+ * decides -- rain at -1 C or below comes down as snow, up to +2 C as sleet --
+ * and cover is accumulation times melt, so a spring blizzard leaves a dusting
+ * and a January one leaves the ground white. A wet surface below +0.5 C with
+ * little snow on it is ice.
+ * @param {'rain'|'snow'|null} wants the preset's precipitation
+ */
+export function precipitationAt(wants, rate, temperatureC) {
+  const kind = !wants || rate <= 0.01 ? 'none' : wants === 'snow' ? 'snow' : temperatureC <= -1 ? 'snow' : temperatureC <= 2 ? 'sleet' : 'rain';
+  const falling = kind === 'snow' ? clamp01(0.25 + rate * 0.75) : kind === 'sleet' ? rate * 0.25 : 0;
+  const melt = 1 - smoothstep(0.5, 7, temperatureC);
+  const winterBase = temperatureC <= -1 ? 0.12 * smoothstep(0, -6, temperatureC) : 0;
+  const cover = clamp01((falling + winterBase) * melt);
+  return { kind, cover };
+}
+
 export const formatClock = (minute) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(Math.round(minute % 60)).padStart(2, '0')}`;

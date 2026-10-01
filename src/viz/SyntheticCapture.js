@@ -44,6 +44,8 @@ export const CLASSES = [
   { id: 11, name: 'backdrop', ko: '외곽 배경(추정)', color: 0x3d4a2f },
   { id: 12, name: 'range_target', ko: '사격 표적', color: 0xff4500 },
   { id: 13, name: 'mud', ko: '진흙', color: 0x5a4632 },
+  { id: 14, name: 'snow', ko: '적설', color: 0xe8edf2 },
+  { id: 15, name: 'ice', ko: '빙판', color: 0x9fd3e6 },
 ];
 const KIND_CLASS = { broadleaf: 3, conifer: 3, undergrowth: 4, rock: 5, installation: 6 };
 
@@ -147,7 +149,7 @@ const DEPTH_FS = /* glsl */ `
  * instanced mesh (instance = base + its scatter row), and the terrain's own,
  * which splits road from ground on the baked `road` attribute.
  */
-function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, wet = false }) {
+function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, ground = 1, road = 2 }) {
   return new THREE.ShaderMaterial({
     uniforms: { uCls: { value: cls }, uInst: { value: inst } },
     vertexShader: /* glsl */ `
@@ -172,7 +174,7 @@ function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, 
       varying float vInst;
       varying float vRoad;
       void main() {
-        float cls = ${terrain ? `vRoad > 0.5 ? 2.0 : ${wet ? '13.0' : '1.0'}` : 'uCls'};
+        float cls = ${terrain ? `vRoad > 0.5 ? ${road.toFixed(1)} : ${ground.toFixed(1)}` : 'uCls'};
         float id = floor(vInst + 0.5);
         float hi = floor(id / 256.0);
         float lo = id - hi * 256.0;
@@ -347,7 +349,10 @@ export class SyntheticCapture {
     scene.overrideMaterial = null;
 
     const { plan, table, objects } = this._plan();
-    const wet = (this.terrain.weather?.wet ?? 0) >= 1;
+    // The ground class is the site's own surface rule: snow, ice, mud or bare.
+    const tw = this.terrain.weather || {};
+    const ground = tw.icy ? 15 : (tw.snowCover || 0) >= 0.35 ? 14 : (tw.wet ?? 0) >= 1 ? 13 : 1;
+    const road = tw.icy ? 15 : (tw.snowCover || 0) >= 0.7 ? 14 : 2;
     const swapped = [];
     const mats = new Map();
     const voidMat = labelMaterial({ cls: 0 });
@@ -357,9 +362,9 @@ export class SyntheticCapture {
       let m;
       if (!p) m = mats.get('equip') || mats.set('equip', labelMaterial({ cls: 7 })).get('equip');
       else {
-        const key = p.terrain ? `terrain|${wet}` : `${p.cls}|${p.inst}|${!!p.instanced}`;
+        const key = p.terrain ? `terrain|${ground}|${road}` : `${p.cls}|${p.inst}|${!!p.instanced}`;
         m = mats.get(key);
-        if (!m) mats.set(key, (m = labelMaterial({ ...p, wet })));
+        if (!m) mats.set(key, (m = labelMaterial({ ...p, ground, road })));
       }
       if (o.isInstancedMesh && !o.geometry.getAttribute('instIndex')) m = voidMat;
       swapped.push([o, o.material]);

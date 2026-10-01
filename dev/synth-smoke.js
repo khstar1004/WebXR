@@ -19,8 +19,9 @@ export async function run() {
   const check = (name, ok, detail = '') => {
     results.push(ok);
     const line = `${TAG} ${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? '  ' + detail : ''}`;
-    if (ok) console.log(line);
-    else console.error(line);
+    // Both through console.log: console.error is wrapped below to catch
+    // shader errors, and a FAIL line lost there is a failure nobody can read.
+    console.log(line);
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const errors = [];

@@ -89,7 +89,7 @@ export class ConditionsPanel extends Panel3D {
     y += 28;
     const presets = [
       ['clear', '맑음'], ['overcast', '흐림'], ['rain', '우천'],
-      ['fog', '안개'], ['dust', '먼지'], ['night', '야간'],
+      ['fog', '안개'], ['snow', '눈'], ['dust', '먼지'], ['night', '야간'],
     ];
     const gap = 9;
     const bw = (w - gap * (presets.length - 1)) / presets.length;

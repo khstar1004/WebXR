@@ -2,14 +2,14 @@ import * as THREE from 'three';
 import { Heightfield, WalkMask } from './Heightfield.js';
 import { FieldAnalysis, PLATFORMS, LINK_KO } from './FieldAnalysis.js';
 import { DRILL_JAMMERS, EW_LEVELS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
-import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt } from './Sun.js';
+import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt, precipitationAt } from './Sun.js';
 
 /**
  * Cloud cover per preset, for the illuminance model's transmission
  * (1 - 0.86 cover). Fog and dust are in the air rather than overhead, so they
  * cost the light a little and the visibility a lot.
  */
-const CLOUD = { clear: 0.1, overcast: 0.85, rain: 0.95, fog: 0.7, dust: 0.45, night: 0.2 };
+const CLOUD = { clear: 0.1, overcast: 0.85, rain: 0.95, fog: 0.7, dust: 0.45, night: 0.2, snow: 0.95 };
 /** The night preset's own hour, when no clock was given in the URL. */
 const NIGHT_MINUTE = 22 * 60 + 30;
 
@@ -104,6 +104,10 @@ export const WEATHER = {
   rain: { id: 'rain', ko: '우천', en: 'rain', sky: [0x5b6670, 0x98a1a6, 0x6c7468], fog: [60, 240], visibility: 240, fogLevel: 0.22, wind: 0.68, dust: 0.02, glare: 0.01, light: 0.60, sun: 0.7, sunColor: 0xdfe6ee, hemi: 1.45, exposure: 1.02, wet: 1, rain: 1, rainRate: 0.78 },
   fog: { id: 'fog', ko: '안개', en: 'fog', sky: [0xaab3b8, 0xc9cfd2, 0x9aa39c], fog: [22, 120], visibility: 120, fogLevel: 0.72, wind: 0.10, dust: 0.10, glare: 0, light: 0.56, sun: 0.5, sunColor: 0xe6eaee, hemi: 1.25, exposure: 1.0, wet: 0.5, rain: 0, rainRate: 0 },
   dust: { id: 'dust', ko: '황사·먼지', en: 'dust', sky: [0x9b8d73, 0xc9bfa6, 0x7e725b], fog: [16, 92], visibility: 92, fogLevel: 0.82, wind: 0.86, dust: 0.94, glare: 0.04, light: 0.72, sun: 0.82, sunColor: 0xffd19a, hemi: 1.15, exposure: 0.94, wet: 0.05, rain: 0, rainRate: 0 },
+  // Snow: grey-white sky and haze, the light thrown back off the ground.
+  // `snowRate` is what falls; the cover it leaves is the twin's accumulation
+  // against the air temperature (`Sun.precipitationAt`), not a fixed figure.
+  snow: { id: 'snow', ko: '눈', en: 'snow', sky: [0x9aa3ab, 0xd5dadd, 0xbfc5c8], fog: [45, 180], visibility: 180, fogLevel: 0.36, wind: 0.3, dust: 0, glare: 0.1, light: 0.78, sun: 0.9, sunColor: 0xeef2f6, hemi: 1.45, exposure: 0.98, wet: 0, rain: 0, rainRate: 0, snowRate: 0.6 },
   night: { id: 'night', ko: '야간', en: 'night', sky: [0x081322, 0x283646, 0x141c18], fog: [38, 170], visibility: 170, fogLevel: 0.34, wind: 0.22, dust: 0.02, glare: 0.18, light: 0.22, sun: 0.18, sunColor: 0x9eb7d4, hemi: 0.44, exposure: 0.66, wet: 0.1, rain: 0, rainRate: 0 },
 };
 
@@ -165,6 +169,9 @@ export function conditionSnapshot(c) {
     wet: Math.round(clamp01(c.wet) * 100) / 100,
     glare: Math.round(clamp01(c.glare) * 100) / 100,
     light: Math.round(clamp01(c.light) * 100) / 100,
+    precip: c.precip || 'none',
+    snow_cover: Math.round(clamp01(c.snowCover) * 100) / 100,
+    icy: !!c.icy,
     event: c.event || null,
   };
 }
@@ -238,6 +245,7 @@ export class TerrainSite {
     this._rain = null;
     this._dust = null;
     this._wetUniform = { value: this.weather.wet };
+    this._snowUniform = { value: 0 };
     this._windStrength = { value: 0.018 };
     /** Leaf-on fraction, shared by every crown's leaf shader (`_applySeason`). */
     this._leafOn = { value: 1 };
@@ -313,10 +321,46 @@ export class TerrainSite {
   slopeAt(x, z) {
     return this.field.slope(x, z);
   }
-  /** 'road' | 'terrain' | 'mud' (terrain, in the rain). */
+  /**
+   * 'road' | 'terrain' | 'mud' (terrain, soaked) | 'snow' (cover over a third
+   * on open ground, over two thirds on the road, which is driven clear first)
+   * | 'ice' (wet and freezing with little snow on it -- the twin's rule).
+   */
   surfaceAt(x, z) {
     const s = this.field.surfaceAt(x, z);
-    return s === 'terrain' && this.weather.wet >= 1 ? 'mud' : s;
+    const w = this.weather;
+    if (w.icy) return 'ice';
+    if ((w.snowCover || 0) >= (s === 'road' ? 0.7 : 0.35)) return 'snow';
+    return s === 'terrain' && w.wet >= 1 ? 'mud' : s;
+  }
+
+  /**
+   * Turn the preset's precipitation into what actually falls and lies at
+   * today's temperature, and what that does to the crowns and the ground.
+   */
+  _applyPrecipitation() {
+    const w = this.weather;
+    if (!this.clock) return;
+    const doy = this.clock.doy;
+    const sun = this.sun;
+    const t = temperatureAt(doy, sun.altitudeDeg, CLOUD[w.preset] ?? 0.5);
+    const wants = w.snowRate > 0.01 ? 'snow' : w.rainRate > 0.01 ? 'rain' : null;
+    const p = precipitationAt(wants, wants === 'snow' ? w.snowRate : w.rainRate, t);
+    w.precip = p.kind;
+    w.snowCover = p.cover;
+    w.temperatureC = t;
+    // A soaked or sleeting surface below +0.5 C with little snow over it.
+    w.icy = t <= 0.5 && (w.wet > 0.25 || p.kind === 'sleet') && p.cover < 0.35;
+    // Rain at -1 C is snow: the particles, the wet and the mud follow the air.
+    if (p.kind === 'snow' && wants === 'rain') {
+      w.snowRate = w.rainRate;
+      w.rainRate = 0;
+      w.rain = 0;
+      w.wet = Math.min(w.wet, 0.3);
+    }
+    this._wetUniform.value = w.wet;
+    this._snowUniform.value = p.cover;
+    this.analysis?.setCanopyWet(p.kind === 'rain' || p.kind === 'sleet' ? w.wet : p.kind === 'snow' ? 0.6 * p.cover : 0) && this._layerCache?.delete('comms');
   }
 
   /**
@@ -342,8 +386,10 @@ export class TerrainSite {
     next.light = clamp01(next.light ?? 1);
     next.wet = clamp01(next.wet);
     next.rainRate = clamp01(next.rainRate ?? next.rain);
+    next.snowRate = clamp01(next.snowRate ?? 0);
     next.rain = next.rainRate > 0.01 ? 1 : 0;
     Object.assign(this.weather, next);
+    this._applyPrecipitation();
     this._wetUniform.value = this.weather.wet;
     this._windStrength.value = 0.018 * (1 + 2.6 * this.weather.wind + 0.8 * this.weather.rainRate);
     this._applyConditionVisuals();
@@ -351,6 +397,7 @@ export class TerrainSite {
       for (const id of Object.keys(PLATFORMS)) this.analysis.mobilityMap(id, this.mobilityKey);
     }
     if (this.layer?.platform && this._layerKey !== this.layer.id + '|' + this.mobilityKey) this._paintLayer();
+    if (this._instancers?.length) this._applySeason();
     if (emit) this.onConditionsChange?.(conditionSnapshot(this.weather), { source, reason });
     return this.weather;
   }
@@ -402,7 +449,7 @@ export class TerrainSite {
     return [
       Math.round(this.groundY(x, z) * 100) / 100,
       Math.round(this.slopeAt(x, z) * 57.2958 * 10) / 10,
-      s === 'road' ? 1 : s === 'mud' ? 2 : 0,
+      s === 'road' ? 1 : s === 'mud' ? 2 : s === 'snow' ? 3 : s === 'ice' ? 4 : 0,
     ];
   }
   /**
@@ -506,7 +553,8 @@ export class TerrainSite {
 
   /** Mobility rasters are cached per surface regime: soaked ground is mud. */
   get mobilityKey() {
-    return this.weather.wet >= 1 ? 'wet' : 'dry';
+    const w = this.weather;
+    return w.icy ? 'ice' : (w.snowCover || 0) >= 0.35 ? `snow${(w.snowCover || 0) >= 0.7 ? '+road' : ''}` : w.wet >= 1 ? 'wet' : 'dry';
   }
 
   /**
@@ -585,6 +633,7 @@ export class TerrainSite {
       prev?.(shader);
       shader.uniforms.uLayer = u.uLayer;
       shader.uniforms.uLayerK = u.uLayerK;
+      shader.uniforms.uSnow = this._snowUniform;
       shader.uniforms.uLayerMin = u.uLayerMin;
       shader.uniforms.uLayerSize = u.uLayerSize;
       shader.vertexShader = shader.vertexShader
@@ -593,11 +642,20 @@ export class TerrainSite {
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          'uniform sampler2D uLayer;\nuniform float uLayerK;\nuniform vec2 uLayerMin;\nuniform vec2 uLayerSize;\nvarying vec2 vLayerXZ;\n#include <common>',
+          'uniform sampler2D uLayer;\nuniform float uLayerK;\nuniform vec2 uLayerMin;\nuniform vec2 uLayerSize;\nuniform float uSnow;\nvarying vec2 vLayerXZ;\n#include <common>',
         )
         .replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
+	if (uSnow > 0.0) {
+		// Snow lies on the flat first and slides off the scarps; the road is
+		// driven clear until the cover is deep. Patchy at low cover.
+		float sn = uSnow * (1.0 - smoothstep(0.35, 0.8, vSlope)) * mix(1.0, smoothstep(0.55, 0.9, uSnow), vRoad);
+		// ('patch' is a reserved word in GLSL ES 3.0.)
+		float snowPatch = smoothstep(0.25, 0.75, fract(sin(dot(floor(vLayerXZ * 0.7), vec2(12.9898, 78.233))) * 43758.5453) + uSnow * 1.2 - 0.6);
+		sn *= mix(snowPatch, 1.0, smoothstep(0.5, 0.9, uSnow));
+		diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.88, 0.91), sn);
+	}
 	if (uLayerK > 0.0) {
 		vec4 lay = texture2D(uLayer, (vLayerXZ - uLayerMin) / uLayerSize);
 		float a = lay.a * uLayerK;
@@ -1335,7 +1393,7 @@ export class TerrainSite {
     // or a GNSS signal -- branches and stems, which the bark meshes already
     // draw. The leaf cards are the rest: none in midwinter, all of them in leaf.
     this._leafOn.value = Math.min(1, Math.max(0, (s.leafOn - 0.34) / 0.66));
-    const tc = new THREE.Color(tint[0], tint[1], tint[2]);
+    const tc = new THREE.Color(tint[0], tint[1], tint[2]).lerp(new THREE.Color(1.3, 1.3, 1.35), 0.35 * (this.weather.snowCover || 0));
     for (const inst of this._instancers) {
       if (inst.kind !== 'broadleaf') continue;
       for (const set of [inst.near, inst.far]) {
@@ -1378,7 +1436,9 @@ export class TerrainSite {
   setClock({ minute = this.clock.minute, date = this.clock.date } = {}, { source = 'operator', emit = true } = {}) {
     const [y, mo, d] = date.split('-').map(Number);
     this.clock = { date, doy: dayOfYear(y, mo, d), minute: ((minute % 1440) + 1440) % 1440, source: 'set' };
+    this._applyPrecipitation();
     this._applySeason();
+    this._applyConditionVisuals();
     if (emit) this.onConditionsChange?.(conditionSnapshot(this.weather), { source, reason: `clock:${formatClock(this.clock.minute)}` });
     return this.clock;
   }
@@ -1502,9 +1562,24 @@ export class TerrainSite {
       this.material.needsUpdate = true;
     }
     if (this._rain) {
-      this._rain.visible = w.rainRate > 0.01;
-      this._rain.material.opacity = 0.12 + w.rainRate * 0.48;
-      this._rain.material.size = 0.025 + w.rainRate * 0.035;
+      const snowing = w.precip === 'snow' || w.precip === 'sleet';
+      const rate = snowing ? w.snowRate || w.rainRate : w.rainRate;
+      this._rain.visible = rate > 0.01;
+      this._rain.material.opacity = snowing ? 0.55 + rate * 0.35 : 0.12 + rate * 0.48;
+      this._rain.material.size = snowing ? 0.1 + rate * 0.06 : 0.025 + rate * 0.035;
+      this._rain.material.color.set(snowing ? 0xffffff : 0xd8e2ea);
+      // A flake is a soft disc, not a pixel; rain stays a streak of points.
+      const want = snowing ? (this._flake ||= softParticleTexture()) : null;
+      if (this._rain.material.map !== want) {
+        this._rain.material.map = want;
+        this._rain.material.alphaTest = snowing ? 0.02 : 0;
+        this._rain.material.needsUpdate = true;
+      }
+    }
+    if (this.material) {
+      // Snow is bright and matte; under it the wet darkening does not show.
+      const s = w.snowCover || 0;
+      this.material.roughness = Math.min(0.98, this.material.roughness + 0.3 * s);
     }
     if (this._dust) {
       this._dust.visible = w.dust > 0.01;
@@ -1529,9 +1604,12 @@ export class TerrainSite {
       const half = this._rainBox / 2;
       const gy = this.groundY(head.x, head.z);
       this._rain.position.set(head.x, gy, head.z);
+      const snowing = this.weather.precip === 'snow' || this.weather.precip === 'sleet';
+      const rate = snowing ? this.weather.snowRate || this.weather.rainRate : this.weather.rainRate;
       for (let i = 1; i < a.length; i += 3) {
-        a[i] -= (5.5 + this.weather.rainRate * 4 + (i % 7) * 0.3) * dt;
-        a[i - 1] += (0.35 + this.weather.wind * 1.8) * dt;
+        // Rain drops at 5-10 m/s; a flake at about 1, and wanders.
+        a[i] -= (snowing ? 0.9 + rate * 0.5 + (i % 5) * 0.08 : 5.5 + rate * 4 + (i % 7) * 0.3) * dt;
+        a[i - 1] += (snowing ? 0.2 + this.weather.wind * 1.4 + Math.sin(this.windTime.value * 1.3 + i) * 0.35 : 0.35 + this.weather.wind * 1.8) * dt;
         if (a[i] < 0) {
           a[i] = 9;
           a[i - 1] = (Math.random() - 0.5) * this._rainBox;

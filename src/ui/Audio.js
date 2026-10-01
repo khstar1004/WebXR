@@ -257,6 +257,15 @@ export class Audio {
         this._tone(70, 0.1, 'sine', 0.05, -30, out);
         this._noise(0.14, 0.028, 500, 0.9, 'lowpass', out);
         break;
+      // Snow squeaks as it packs; ice is a hard, short tick that slips.
+      case 'footstep_snow':
+        this._tone(110, 0.05, 'sine', 0.025, -40, out);
+        this._noise(0.12, 0.03, 3600, 2.5, 'bandpass', out);
+        break;
+      case 'footstep_ice':
+        this._tone(160, 0.03, 'triangle', 0.03, 40, out);
+        this._noise(0.03, 0.025, 5200, 1.2, 'highpass', out);
+        break;
       case 'detent':
         this._tone(1400, 0.02, 'square', 0.018, 0, out);
         break;

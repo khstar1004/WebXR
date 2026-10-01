@@ -51,6 +51,11 @@ export const SURFACES = {
   terrain: { material: 'soil', friction: 0.78, rollingResistance: 0.055, speedLimit: 1 },
   road: { material: 'road', friction: 0.98, rollingResistance: 0.035, speedLimit: 1 },
   mud: { material: 'mud', friction: 0.42, rollingResistance: 0.25, speedLimit: 0.42 },
+  // The twin's traction figures, as surfaces: fresh snow takes about half the
+  // grip and adds the resistance of pushing through it; ice is the case that
+  // is dangerous rather than slow.
+  snow: { material: 'snow', friction: 0.4, rollingResistance: 0.12, speedLimit: 0.55 },
+  ice: { material: 'ice', friction: 0.16, rollingResistance: 0.03, speedLimit: 0.3 },
 };
 
 /**
@@ -109,7 +114,7 @@ function powerPerWeight(p) {
 
 /**
  * Speed-made-good for one platform at one point.
- * @param {string} surfaceId 'terrain' | 'road' | 'mud'
+ * @param {string} surfaceId 'terrain' | 'road' | 'mud' | 'snow' | 'ice'
  * @returns {{speedMps:number, ratio:number, cls:'GO'|'SLOW_GO'|'NO_GO', limit:string, grade:number, roughnessM:number}}
  */
 export function mobilityAt(field, x, z, platform, surfaceId = 'terrain', grade = gradeAt(field, x, z), roughnessM = roughnessAt(field, x, z)) {
@@ -386,6 +391,12 @@ export class FieldAnalysis {
     this._gnss = new Map();
     /** Leaf-on fraction of the broadleaf wood (`Sun.foliageDensityAt`); 1 = full leaf. */
     this.foliage = 1;
+    /**
+     * How wet the crowns are, 0..1. ITU-R P.833 puts wet vegetation several dB
+     * above dry over the same path; the twin charges 2.6 dB at fully wet, on a
+     * path that crosses the wood at all.
+     */
+    this.canopyWet = 0;
     // The range's marker cone stands where the twin's range is overseen from;
     // it is the observation post a bounding move is exposed to.
     const mk = meta.props?.marker;
@@ -456,6 +467,14 @@ export class FieldAnalysis {
    * signal and a line of sight that a wood in leaf does not; every canopy term
    * below scales with it. Clears the cached links and fixes when it changes.
    */
+  setCanopyWet(wet) {
+    const w = clamp(wet, 0, 1);
+    if (Math.abs(w - this.canopyWet) < 1e-3) return false;
+    this.canopyWet = w;
+    this._links.clear();
+    return true;
+  }
+
   setFoliage(density) {
     const d = clamp(density, 0, 1);
     if (Math.abs(d - this.foliage) < 1e-3) return false;
@@ -486,7 +505,8 @@ export class FieldAnalysis {
     if (!hit) {
       const los = lineOfSight(this.field, { x, z }, height, this.relay, this.relay.mast, this.canopy);
       // P.833's loss is for foliage in leaf; a bare stand is charged its leaf-on share.
-      const quality = linkQuality({ ...los, foliageM: los.foliageM * this.foliage });
+      const wetDb = los.foliageM > 0 ? 2.6 * this.canopyWet : 0;
+      const quality = Math.max(0, Math.round(linkQuality({ ...los, foliageM: los.foliageM * this.foliage }) - (wetDb / LINK_FULL_SCALE_DB) * 100));
       hit = { ...los, quality, state: linkState(quality), leafOn: this.foliage };
       if (this._links.size > 4096) this._links.clear();
       this._links.set(k, hit);

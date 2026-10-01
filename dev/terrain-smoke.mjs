@@ -471,6 +471,46 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('...to exactly the raster the one-shot analysis gives', same);
 }
 
+/* ---- snow (the twin's precipitation and cover) ------------------------------ */
+{
+  const S = await import('../src/world/Sun.js');
+  const { mobilityAt, PLATFORM_IDS: IDS } = await import('../src/world/FieldAnalysis.js');
+  check('rain at -4 C falls as snow, at +1 C as sleet, at +8 C as rain', S.precipitationAt('rain', 0.6, -4).kind === 'snow' && S.precipitationAt('rain', 0.6, 1).kind === 'sleet' && S.precipitationAt('rain', 0.6, 8).kind === 'rain');
+  check('a cold snowfall lies, a warm one melts', S.precipitationAt('snow', 0.6, -5).cover > 0.6 && S.precipitationAt('snow', 0.6, 9).cover === 0);
+  const flat = { cell: 0.5, groundY: () => 0 };
+  check('snow is slower than bare soil for a wheeled UGV, ice slower still', mobilityAt(flat, 0, 0, 'UGV', 'ice', 0.05, 0).speedMps < mobilityAt(flat, 0, 0, 'UGV', 'snow', 0.05, 0).speedMps && mobilityAt(flat, 0, 0, 'UGV', 'snow', 0.05, 0).speedMps < mobilityAt(flat, 0, 0, 'UGV', 'terrain', 0.05, 0).speedMps);
+
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  const b = live.spec.stations[0];
+  live.setClock({ date: '2026-01-15', minute: 630 }, { emit: false });
+  live.setConditions('snow', { emit: false });
+  const snap = conditionSnapshot(live.weather);
+  check('a January snowfall covers the field', snap.precip === 'snow' && snap.snow_cover >= 0.35 && live.surfaceAt(b.x, b.z) === 'snow' && live.terrainAt(b.x, b.z)[2] === 3, JSON.stringify({ precip: snap.precip, cover: snap.snow_cover, t: live.weather.temperatureC.toFixed(1) }));
+  const snowMap = live.analysis.mobilityMap('UGV', live.mobilityKey);
+  const dryMap = live.analysis.mobilityMap('UGV', 'dry');
+  check('...and the UGV has less GO ground in it', live.mobilityKey.startsWith('snow') && snowMap.go < dryMap.go && snowMap.noGo >= dryMap.noGo, `GO ${(dryMap.go * 100).toFixed(0)}% -> ${(snowMap.go * 100).toFixed(0)}% (${live.mobilityKey})`);
+  live.setClock({ date: '2026-07-15', minute: 780 }, { emit: false });
+  live.setConditions('snow', { emit: false });
+  check('a July "snow" rehearsal falls but does not lie', live.weather.precip === 'snow' && live.weather.snowCover === 0 && live.surfaceAt(b.x, b.z) !== 'snow');
+  live.setClock({ date: '2026-01-20', minute: 400 }, { emit: false });
+  live.setConditions('rain', { emit: false });
+  check('rain on a freezing January morning comes down as snow', live.weather.precip === 'snow' && live.weather.rainRate === 0 && live.weather.snowRate > 0, `${live.weather.temperatureC.toFixed(1)} C`);
+  // Wet crowns cost the link where the path crosses the wood.
+  live.setClock({ date: '2026-07-15', minute: 780 }, { emit: false });
+  live.setConditions('clear', { emit: false });
+  const st = live.spec.stations.map((s0) => ({ s0, l: live.analysis.linkToRelay(s0.x, s0.z) })).sort((p, q) => q.l.foliageM - p.l.foliageM)[0];
+  const dryQ = st.l.quality;
+  live.setConditions('rain', { emit: false });
+  const wetQ = live.analysis.linkToRelay(st.s0.x, st.s0.z).quality;
+  check('a soaked wood costs the radio a few more dB (P.833 wet canopy)', wetQ < dryQ && dryQ - wetQ <= 8, `${dryQ} -> ${wetQ}`);
+  void IDS;
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);
