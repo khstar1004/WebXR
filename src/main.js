@@ -820,7 +820,10 @@ if (terrain) logger.terrainAt = (x, z) => terrain.terrainAt(x, z);
 if (terrain?.analysis) logger.fieldAt = (x, z) => terrain.fieldAt(x, z);
 // `?layer=mob:UGV` (or comms, mob:QUADRUPED...) opens on an analysis overlay.
 if (terrain?.analysis) {
-  const want = new URLSearchParams(location.search).get('layer');
+  const q = new URLSearchParams(location.search);
+  // `?ew=1` opens with the EW drill running (recorded like a panel switch).
+  if (q.get('ew') === '1') terrain.setJammer(true, { source: 'url' });
+  const want = q.get('layer');
   if (want) terrain.setLayer(want);
 }
 if (terrain) {
@@ -829,6 +832,11 @@ if (terrain) {
     ...terrain.sunSnapshot(),
     event_remaining_s: terrain.conditionEvent ? Math.round(terrain.conditionEvent.remaining * 10) / 10 : null,
   });
+  terrain.onEwChange = (state, change) => {
+    logger.event('ew_drill', { ...state, ...change });
+    hud.toast(state.active ? '전자전 훈련 · 방해원 가동' : '전자전 훈련 종료', state.active ? 'warn' : 'info', state.active ? 'EW DRILL · NOISE FLOOR RAISED · RECORDED' : 'EW DRILL OFF');
+    conditionsPanel?.markDirty();
+  };
   terrain.onConditionsChange = (snapshot, change) => {
     applyFieldConditions();
     logger.event('environment_change', { ...snapshot, ...terrain.sunSnapshot(), ...change });
@@ -1097,6 +1105,8 @@ conditionsPanel = new ConditionsPanel({
     terrain.setClock({ minute }, { source: 'operator' });
     return true;
   },
+  getEw: () => (terrain ? { active: terrain.ewActive } : null),
+  setEw: (on) => (terrain ? (terrain.setJammer(on), true) : false),
   getLayer: () => terrain?.layer?.id ?? null,
   setLayer: (id) => {
     if (!terrain?.analysis) return false;

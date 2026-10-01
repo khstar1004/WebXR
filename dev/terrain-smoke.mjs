@@ -233,7 +233,7 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('the OP viewshed covers part of the field', vs.seenFrac > 0.02 && vs.seenFrac < 0.9, `${(vs.seenFrac * 100).toFixed(0)}% of the field seen`);
   const m0 = live.fieldAt(bx, bz);
   const np = PLATFORM_IDS.length;
-  check('a frame carries a class per platform, the relay link and the GNSS fix', m0.length === np + 4 && m0.slice(0, np).every((c) => c >= 0 && c <= 2) && m0[np] >= 0 && m0[np] <= 100 && m0[np + 1] >= 0 && m0[np + 1] <= 4, JSON.stringify(m0));
+  check('a frame carries a class per platform, the relay link and the GNSS fix', m0.length === np + 7 && m0.slice(0, np).every((c) => c >= 0 && c <= 2) && m0[np] >= 0 && m0[np] <= 100 && m0[np + 1] >= 0 && m0[np + 1] <= 4, JSON.stringify(m0));
   const a0 = live.analysisAt(bx, bz);
   check('the card reading names the place and the link', !!a0.place?.ko && !!a0.link?.ko && Object.keys(a0.mobility).length === PLATFORM_IDS.length, `${a0.place.ko} · ${a0.link.ko} ${a0.link.quality}`);
   let worse = 0;
@@ -347,6 +347,50 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   live.setClock({ date: '2026-01-15', minute: 630 }, { emit: false });
   const snap = live.sunSnapshot();
   check('the clock sets the season on the analysis and the record', live.analysis.foliage === 0.34 && snap.season === 'winter' && snap.leaf_on === 0.34 && typeof snap.temperature_c === 'number', JSON.stringify({ season: snap.season, leaf_on: snap.leaf_on, t: snap.temperature_c }));
+}
+
+/* ---- the EW drill (the twin's ew-environment) ---------------------------- */
+{
+  const E = await import('../src/world/Ew.js');
+  const flat = { cell: 0.5, groundY: () => 0, inside: () => true };
+  const one = E.noiseFloorAt(flat, 0, 0, [{ id: 'a', label: 'a', x: 60, z: 0, heightM: 1.5, erpDbm: 0, active: true }]);
+  const two = E.noiseFloorAt(flat, 0, 0, [
+    { id: 'a', label: 'a', x: 60, z: 0, heightM: 1.5, erpDbm: 0, active: true },
+    { id: 'b', label: 'b', x: -60, z: 0, heightM: 1.5, erpDbm: 0, active: true },
+  ]);
+  const jamOnly = (r) => 10 * Math.log10(10 ** (r.noiseDbm / 10) - 10 ** (E.EW_POLICY.baselineNoiseDbm / 10));
+  check('two equal emitters sum as power: +3 dB, not double the dB', Math.abs(jamOnly(two) - jamOnly(one) - 3.01) < 0.05, `${(jamOnly(two) - jamOnly(one)).toFixed(2)} dB`);
+  const ridge = { cell: 0.5, groundY: (x) => (Math.abs(x - 30) < 2 ? 10 : 0), inside: () => true };
+  const behind = E.noiseFloorAt(ridge, 0, 0, [{ id: 'a', label: 'a', x: 60, z: 0, heightM: 1.5, erpDbm: 0, active: true }]);
+  check('a ridge between the jammer and the receiver shields it', behind.riseDb < one.riseDb && behind.contributors[0].shadowed, `${one.riseDb.toFixed(1)} -> ${behind.riseDb.toFixed(1)} dB rise`);
+  const v = E.classifyDegradation(90, 90, { riseDb: 8, contributors: [{ label: 'x' }] });
+  check('a raised floor on a good path is jamming, and costs a dB of margin per dB', v.cause === 'JAMMED' && v.effective === 70, `${v.cause} ${v.effective}`);
+  check('a poor path with a quiet floor is terrain', E.classifyDegradation(30, 30, { riseDb: 0, contributors: [] }).cause === 'TERRAIN_MASK');
+  // The twin's threshold is 10 dB of shortfall: 25 points on the 40 dB scale.
+  check('a path the radio does not hear is the equipment', E.classifyDegradation(90, 60, { riseDb: 0, contributors: [] }).cause === 'EQUIPMENT_FAULT' && E.classifyDegradation(90, 70, { riseDb: 0, contributors: [] }).cause === 'NOMINAL');
+
+  const { PLATFORM_IDS: P_IDS } = await import('../src/world/FieldAnalysis.js');
+  const np = P_IDS.length;
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  const b3 = live.spec.stations[2];
+  check('with the drill off there is no EW reading', live.ewAt(b3.x, b3.z) === null && live.fieldAt(b3.x, b3.z)[np + 5] === -1);
+  const events = [];
+  live.onEwChange = (s) => events.push(s);
+  live.setJammer(true);
+  const e = live.ewAt(b3.x, b3.z);
+  check('the drill jams bay 03 and says it is jamming, not terrain', e?.cause === 'JAMMED' && e.noiseRiseDb >= 3 && e.effective < live.analysis.linkToRelay(b3.x, b3.z).quality, `+${e?.noiseRiseDb.toFixed(1)} dB, effective ${e?.effective}`);
+  const shelter = live.defiladeFrom(b3.x, b3.z);
+  const quiet = shelter && E.noiseFloorAt(field, shelter.x, shelter.z, live.ew.jammers).riseDb < 3;
+  check('electronic defilade is quiet, walkable and still reaches the relay', !!shelter && quiet && live.mask.walkable(shelter.x, shelter.z) && shelter.link >= 45, shelter ? `${shelter.ko}, link ${shelter.link}` : 'none');
+  const m = live.fieldAt(b3.x, b3.z);
+  check('a frame records the noise rise, the cause and the effective link', m.length === np + 7 && m[np + 5] === 2 && m[np + 4] > 30, JSON.stringify(m.slice(np + 4)));
+  live.setJammer(false);
+  check('switching the drill is recorded both ways', events.length === 2 && events[0].active && !events[1].active && live.ewAt(b3.x, b3.z) === null);
 }
 
 const failed = results.filter((r) => !r).length;

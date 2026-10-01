@@ -116,9 +116,19 @@ export default {
         ctx.state.target = 2 + ctx.run.int(CHANNELS - 1);
         ctx.state.callsign = ctx.run.pick(['독수리', '까치', '매', '올빼미', '두루미']);
         const link = (ctx.state.link = linkHere());
+        const p = ctx.station.position;
+        const ew = (ctx.state.ew = site?.analysisAt?.(p.x, p.z)?.ew || null);
+        // Under the EW drill the board says it is jamming, not the terrain, and
+        // where the quiet ground is -- the twin's discrimination, in one line.
+        const shelter = ew?.cause === 'JAMMED' ? site.defiladeFrom?.(p.x, p.z) : null;
+        ctx.state.defilade = shelter;
         setBoard(
           `${ctx.state.callsign} 망 · CH ${String(ctx.state.target).padStart(2, '0')}` +
-            (link ? ` · 중계소 ${link.quality}% ${link.ko}` : ''),
+            (ew?.cause === 'JAMMED'
+              ? ` · 전자 방해 +${ew.noise_rise_db} dB · 유효 ${ew.effective}%${shelter ? ` · 엄폐 ${shelter.ko}` : ''}`
+              : link
+                ? ` · 중계소 ${link.quality}% ${link.ko}`
+                : ''),
         );
         ctx.state.tx = 0;
       },
@@ -185,6 +195,7 @@ export default {
               channel: ctx.state.target,
               callsign: ctx.state.callsign,
               ...(link ? { relay_quality: link.quality, relay_state: link.state, relay_distance_m: link.distance_m, foliage_m: link.foliage_m, diffraction_db: link.diffraction_db } : {}),
+              ...(ctx.state.ew ? { link_cause: ctx.state.ew.cause, noise_rise_db: ctx.state.ew.noise_rise_db, link_effective: ctx.state.ew.effective, defilade: ctx.state.defilade ? { move_m: ctx.state.defilade.moveM, bearing_deg: ctx.state.defilade.bearingDeg, link: ctx.state.defilade.link } : null } : {}),
             });
           },
         },

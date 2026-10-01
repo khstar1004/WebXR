@@ -9,7 +9,7 @@ import { C, rgba } from '../ui2d.js';
  * Short incidents are bounded and restore the operator's previous baseline.
  */
 export class ConditionsPanel extends Panel3D {
-  constructor({ get, setPreset, adjust, trigger, clear, getScenario, selectScenario, acknowledgeScenario, getSun, setClock, getLayer, setLayer, available = true }) {
+  constructor({ get, setPreset, adjust, trigger, clear, getScenario, selectScenario, acknowledgeScenario, getSun, setClock, getLayer, setLayer, getEw, setEw, available = true }) {
     super({
       id: 'conditions',
       title: '환경 · 시정 통제',
@@ -33,6 +33,8 @@ export class ConditionsPanel extends Panel3D {
     this.setClock = setClock;
     this.getLayer = getLayer;
     this.setLayer = setLayer;
+    this.getEw = getEw;
+    this.setEw = setEw;
     this.available = available;
     this._t = 0;
   }
@@ -178,6 +180,15 @@ export class ConditionsPanel extends Panel3D {
     });
     y += 72;
 
+    const ew = this.getEw?.();
+    if (ew) {
+      // The EW drill: a declared emitter, its noise through the real terrain.
+      d.btn('ew:toggle', x, y, w, 46, ew.active ? '전자전 훈련 중지 · 방해원 OFF' : '전자전 훈련 · 방해원 가동 (EW DRILL)', {
+        kind: ew.active ? 'primary' : 'ghost', color: C.bad, size: 15,
+      });
+      y += 62;
+    }
+
     if (scenario.incident) {
       const acknowledged = scenario.incident.acknowledged_s != null;
       d.btn('scenario:ack', x, y, 300, 44, acknowledged ? '상황 인지 완료' : '상황 인지 · 계속 수행', {
@@ -195,7 +206,7 @@ export class ConditionsPanel extends Panel3D {
       const cur = this.getLayer();
       d.caption('트윈 분석 레이어 · TWIN ANALYSIS OVERLAY', x, y + 5);
       y += 28;
-      const layers = [['off', '끔'], ['mob:HUMANOID', '휴머노이드'], ['mob:QUADRUPED', '사족보행'], ['mob:UGV', '차륜 UGV'], ['comms', '통신'], ['viewshed', 'OP 가시권']];
+      const layers = [['off', '끔'], ['mob:HUMANOID', '휴머노이드'], ['mob:QUADRUPED', '사족'], ['mob:UGV', 'UGV'], ['comms', '통신'], ['viewshed', 'OP 가시권'], ['ew', '전자 방해']];
       const lw = (w - gap * (layers.length - 1)) / layers.length;
       layers.forEach(([id, label], i) => {
         d.btn(`layer:${id}`, x + i * (lw + gap), y, lw, 44, label, {
@@ -216,6 +227,7 @@ export class ConditionsPanel extends Panel3D {
     if (m) return !!this.setPreset?.(m[1]);
     m = /^scenario:(\w+)$/.exec(id);
     if (m) return m[1] === 'ack' ? !!this.acknowledgeScenario?.() : !!this.selectScenario?.(m[1]);
+    if (id === 'ew:toggle') return !!this.setEw?.(!this.getEw?.()?.active);
     m = /^clock:(\d+)$/.exec(id);
     if (m) return !!this.setClock?.(Number(m[1]));
     m = /^layer:([\w:]+)$/.exec(id);

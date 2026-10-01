@@ -51,15 +51,15 @@ export async function run() {
 
   // The twin's analysis, painted into the ground shader: every layer must
   // compile and the overlay must reach the shader as a texture.
-  check('the field analysis was built on the levelled ground', !!T.analysis && T.analysis.places.length === 6 && A.factory.stations.every((s) => T.fieldAt(s.position.x, s.position.z)?.length === 8));
+  check('the field analysis was built on the levelled ground', !!T.analysis && T.analysis.places.length === 6 && A.factory.stations.every((s) => T.fieldAt(s.position.x, s.position.z)?.length === 11));
   const shown = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     const layer = T.cycleLayer();
     shown.push(layer?.id ?? 'off');
     A.engine.renderer.render(A.engine.scene, A.engine.camera);
   }
   const broken = (A.engine.renderer.info.programs || []).filter((p) => p.diagnostics && !p.diagnostics.runnable);
-  check('every analysis layer compiles and the cycle returns to the photograph', broken.length === 0 && shown.at(-1) === 'off' && shown.length === 6, shown.join(' > '));
+  check('every analysis layer compiles and the cycle returns to the photograph', broken.length === 0 && shown.at(-1) === 'off' && shown.length === 7, shown.join(' > '));
   T.setLayer('mob:UGV');
   check('a mobility layer paints a texture over the field', !!T._layerUniforms.uLayer.value && T._layerUniforms.uLayerK.value === 1 && !!T._layerGroup);
   T.setLayer(null);
@@ -69,6 +69,14 @@ export async function run() {
   check('the panel opens an analysis layer', T.layer?.id === 'comms');
   conditionPanel.onSelect('layer:off');
   conditionPanel.onSelect('clock:630');
+  conditionPanel.onSelect('ew:toggle');
+  const b3 = A.factory.stations[2].position;
+  const ewHere = T.analysisAt(b3.x, b3.z)?.ew;
+  T.setLayer('ew');
+  check('the panel runs the EW drill and the overlay shows it', T.ewActive && ewHere?.cause === 'JAMMED' && !!T._layerUniforms.uLayer.value, `${ewHere?.ko} +${ewHere?.noise_rise_db} dB`);
+  T.setLayer(null);
+  conditionPanel.onSelect('ew:toggle');
+  check('...and stops it', !T.ewActive);
 
   const h = harness();
   const { E, D } = h;
@@ -185,7 +193,7 @@ export async function run() {
   check('every gate logged slope and surface', gates.length === 4 && gates.every((g) => typeof g.d.slope_deg === 'number' && g.d.surface));
   const gFrames = haul?.frames.filter((f) => Array.isArray(f.g) && f.g.length === 3) || [];
   check('every frame carries the ground under the head', haul && gFrames.length === haul.frames.length && gFrames.some((f) => f.g[1] > 0), `${gFrames.length}/${haul?.frames.length}`);
-  const mFrames = haul?.frames.filter((f) => Array.isArray(f.m) && f.m.length === 8 && f.m.slice(0, 4).every((c) => c >= 0 && c <= 2) && f.m[4] >= 0 && f.m[5] >= 0 && f.m[5] <= 4) || [];
+  const mFrames = haul?.frames.filter((f) => Array.isArray(f.m) && f.m.length === 11 && f.m.slice(0, 4).every((c) => c >= 0 && c <= 2) && f.m[4] >= 0 && f.m[5] >= 0 && f.m[5] <= 4) || [];
   check('every frame carries mobility per platform and the relay link', haul && mFrames.length === haul.frames.length, `${mFrames.length}/${haul?.frames.length} · ${JSON.stringify(haul?.frames[0]?.m)}`);
   check('the card carries the twin analysis', !!shell?.card?.context.terrain.analysis?.link && !!shell.card.context.terrain.analysis.place && !!shell.card.context.terrain.analysis.gnss?.fix, shell?.card?.context.terrain.analysis?.gnss?.fix);
   const radio = eps.find((e) => e.task === 'f03_radio');

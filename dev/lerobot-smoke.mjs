@@ -73,7 +73,7 @@ const check = (name, ok, detail = '') => {
         hands: [],
         r: { qL: Array(7).fill(0.1), gL: 0, qR: Array(7).fill(-0.1), gR: 1, eL: [0, 1, 0], eR: [0, 1, 0] },
         g: [8.85, 2.5, 1],
-        m: [0, 0, 1, 1, 84, 2, 23, 6],
+        m: [0, 0, 1, 1, 84, 2, 23, 6, 68, 2, 57],
         env: { visibility_m: 420, rain: 0, sun_alt_deg: 42.3, lux: 81000, leaf_on: 1, temperature_c: 21.5 },
       }),
     );
@@ -112,12 +112,12 @@ const check = (name, ok, detail = '') => {
   check('the converter runs on a field session with a synthetic set', r.status === 0, r.status ? r.stderr.slice(0, 200) : /synthetic: (.*)/.exec(r.stdout)?.[1]);
 
   const info = JSON.parse(await readFile(path.join(out, 'meta', 'info.json'), 'utf8'));
-  check('the field context is declared as features', !!info.features['observation.terrain'] && info.features['observation.field']?.shape[0] === 8 && !!info.features['observation.env'] && info.synthetic?.samples === 2);
+  check('the field context is declared as features', !!info.features['observation.terrain'] && info.features['observation.field']?.shape[0] === 11 && !!info.features['observation.env'] && info.synthetic?.samples === 2);
   const csv = (await readFile(path.join(out, 'data', 'chunk-000', 'episode_000000.csv'), 'utf8')).split('\n');
   const head = csv[0].split(',');
   const row = csv[1].split(',');
   const col = (k) => row[head.indexOf(k)];
-  check('field columns carry the frame values', col('observation.terrain.slope_deg') === '2.5' && col('observation.field.mobility_ugv') === '1' && col('observation.field.relay_link') === '84' && col('observation.field.gnss_hdop') === '2.3' && col('observation.env.lux') === '81000');
+  check('field columns carry the frame values', col('observation.terrain.slope_deg') === '2.5' && col('observation.field.mobility_ugv') === '1' && col('observation.field.relay_link') === '84' && col('observation.field.gnss_hdop') === '2.3' && col('observation.env.lux') === '81000' && col('observation.field.ew_noise_rise_db') === '6.8' && col('observation.field.link_cause') === '2' && col('observation.field.link_effective') === '57');
 
   const index = (await readFile(path.join(out, 'meta', 'synthetic.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
   check('samples join to the nearest frame on the episode clock', index.length === 2 && index[0].frame_index === 12 && index[1].frame_index === 24, index.map((x) => `${x.timestamp}s -> frame ${x.frame_index}`).join(', '));

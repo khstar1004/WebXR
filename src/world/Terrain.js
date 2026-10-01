@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Heightfield, WalkMask } from './Heightfield.js';
 import { FieldAnalysis, PLATFORMS, LINK_KO } from './FieldAnalysis.js';
+import { DRILL_JAMMERS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
 import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt } from './Sun.js';
 
 /**
@@ -23,6 +24,7 @@ export const ANALYSIS_LAYERS = [
   { id: 'mob:UGV', ko: '기동성 · 차륜형 UGV', en: 'MOBILITY · WHEELED UGV', platform: 'UGV' },
   { id: 'comms', ko: '통신 커버리지 · 중계소', en: 'COMMS · RELAY COVERAGE' },
   { id: 'viewshed', ko: '관측소 가시권 · 사격장 OP', en: 'VIEWSHED · RANGE OP' },
+  { id: 'ew', ko: '전자 방해 · 잡음 상승', en: 'EW · NOISE RISE' },
 ];
 const LAYER_RGB = {
   GO: [57, 217, 138],
@@ -247,6 +249,10 @@ export class TerrainSite {
     this.clock = fieldClock(null, Date.now(), this.geo);
     /** Field seconds since load: the satellites keep moving even when the sun is held. */
     this.elapsed = 0;
+    /** The EW drill: declared emitters (`Ew.js`), off until the director turns them on. */
+    this.ew = { jammers: DRILL_JAMMERS.map((j) => ({ ...j })) };
+    this._ewCache = new Map();
+    this.onEwChange = null;
   }
 
   static async load(engine, spec = YANGPYEONG, onProgress, { vegetation = true, weather = null } = {}) {
@@ -416,7 +422,55 @@ export class TerrainSite {
       g ? g.code : -1,
       g?.hdop != null ? Math.min(999, Math.round(g.hdop * 10)) : -1,
       g ? g.used : 0,
+      ...(() => {
+        const e = this.ewAt(x, z);
+        return e ? [Math.round(e.noiseRiseDb * 10), e.code, e.effective] : [0, -1, link ? link.quality : -1];
+      })(),
     ];
+  }
+
+  get ewActive() {
+    return this.ew.jammers.some((j) => j.active);
+  }
+
+  /** Switch the EW drill on or off (recorded through `onEwChange`). */
+  setJammer(active, { source = 'operator' } = {}) {
+    for (const j of this.ew.jammers) j.active = !!active;
+    this._ewCache.clear();
+    this._ew = null;
+    if (this.layer?.id === 'ew' || this.layer?.id === 'comms') this._paintLayer();
+    this.onEwChange?.({ active: this.ewActive, jammers: this.ew.jammers.filter((j) => j.active).map(({ id, label, x, z, erpDbm }) => ({ id, label, x, z, erp_dbm: erpDbm })) }, { source });
+    return this.ewActive;
+  }
+
+  /**
+   * The relay link at a point, read the twin's way: what the path supports
+   * against the noise the declared emitters put on it. Null when the drill is
+   * off. Cached per 2 m cell; the defilade search runs only when asked.
+   */
+  ewAt(x, z) {
+    const a = this.analysis;
+    if (!a || !this.ewActive || !a.relay) return null;
+    const k = `${Math.round(x / 2)},${Math.round(z / 2)}`;
+    let hit = this._ewCache.get(k);
+    if (!hit) {
+      const link = a.linkToRelay(x, z);
+      const noise = noiseFloorAt(this.field, x, z, this.ew.jammers);
+      // No radio here, so the signal side is the prediction (the twin's own
+      // arrangement); the noise reading is what carries the discrimination.
+      hit = classifyDegradation(link.quality, link.quality, noise);
+      if (this._ewCache.size > 8192) this._ewCache.clear();
+      this._ewCache.set(k, hit);
+    }
+    return hit;
+  }
+
+  /** Quiet ground near (x, z) that still reaches the relay, for a jammed operator. */
+  defiladeFrom(x, z) {
+    const a = this.analysis;
+    if (!a || !this.ewActive) return null;
+    const d = findDefilade(this.field, x, z, this.ew.jammers, a.relay, a.canopy, { maxMoveM: 45, step: 3, walkable: this.mask ? (px, pz) => this.mask.walkable(px, pz) : null });
+    return d && { ...d, ko: `${bearingKo(d.bearingDeg)}쪽 ${d.moveM} m` };
   }
 
   /**
@@ -456,6 +510,10 @@ export class TerrainSite {
     return {
       place: a.placeAt(x, z),
       gnss: this.gnssAt(x, z),
+      ew: (() => {
+        const e = this.ewAt(x, z);
+        return e && { cause: e.cause, ko: e.ko, noise_rise_db: Math.round(e.noiseRiseDb * 10) / 10, effective: e.effective, emitter: e.attributed[0]?.label ?? null };
+      })(),
       mobility,
       link: l && {
         quality: l.quality,
@@ -578,6 +636,26 @@ export class TerrainSite {
         rgba[i * 4 + 3] = map.cls[i] === 0 ? 28 : map.cls[i] === 1 ? 140 : 245;
       }
       this._layerKey = def.id + '|' + this.mobilityKey;
+    } else if (def.id === 'ew') {
+      // Noise rise from the declared emitters: clear where it is quiet, amber
+      // from the 3 dB threshold, red past 10. Empty while the drill is off.
+      const cell = 3;
+      const f = this.field;
+      nx = Math.ceil(f.w / cell) + 1;
+      nz = Math.ceil(f.d / cell) + 1;
+      rgba = new Uint8Array(nx * nz * 4);
+      if (this.ewActive) {
+        for (let r = 0; r < nz; r++) {
+          for (let c = 0; c < nx; c++) {
+            const n = noiseFloorAt(f, f.bounds.minX + c * cell, f.bounds.minZ + r * cell, this.ew.jammers).riseDb;
+            const i = r * nx + c;
+            if (n < 3) continue;
+            rgba.set(n >= 10 ? LAYER_RGB.NO_GO : LAYER_RGB.SLOW_GO, i * 4);
+            rgba[i * 4 + 3] = Math.min(230, 110 + n * 8);
+          }
+        }
+      }
+      this._layerKey = def.id;
     } else if (def.id === 'viewshed') {
       // Where the range OP sees a standing head (1.7 m): terrain and, in leaf,
       // the wood between. Red is seen; the rest is dead ground.

@@ -228,7 +228,7 @@ const MOB = ['humanoid', 'quadruped', 'ugv', 'tracked'];
 const ENV_KEYS = ['visibility_m', 'fog', 'rain', 'dust', 'wind', 'wet', 'light', 'sun_alt_deg', 'sun_az_deg', 'lux', 'leaf_on', 'temperature_c'];
 if (FIELD) {
   header.push('observation.terrain.elevation_m', 'observation.terrain.slope_deg', 'observation.terrain.surface');
-  header.push(...MOB.map((m) => `observation.field.mobility_${m}`), 'observation.field.relay_link', 'observation.field.gnss_fix', 'observation.field.gnss_hdop', 'observation.field.gnss_sats');
+  header.push(...MOB.map((m) => `observation.field.mobility_${m}`), 'observation.field.relay_link', 'observation.field.gnss_fix', 'observation.field.gnss_hdop', 'observation.field.gnss_sats', 'observation.field.ew_noise_rise_db', 'observation.field.link_cause', 'observation.field.link_effective');
   header.push(...ENV_KEYS.map((k) => `observation.env.${k}`));
 }
 const fieldCells = (f) => {
@@ -243,6 +243,9 @@ const fieldCells = (f) => {
     at(m, 5),
     m[6] === undefined ? '' : m[6] < 0 ? '' : m[6] / 10,
     at(m, 7),
+    m[8] === undefined ? '' : m[8] / 10,
+    m[9] === undefined || m[9] < 0 ? '' : m[9],
+    at(m, 10),
     ...ENV_KEYS.map((k) => (typeof e[k] === 'number' ? e[k] : '')),
   ];
 };
@@ -399,9 +402,9 @@ const info = {
           },
           'observation.field': {
             dtype: 'float32',
-            shape: [8],
-            names: [...MOB.map((m) => `mobility_${m}`), 'relay_link', 'gnss_fix', 'gnss_hdop', 'gnss_sats'],
-            note: 'The twin analysis at the head: mobility 0 GO / 1 SLOW-GO / 2 NO-GO; relay link 0..100; GNSS fix 0 none..4 RTK fixed; blank where the recording predates it.',
+            shape: [11],
+            names: [...MOB.map((m) => `mobility_${m}`), 'relay_link', 'gnss_fix', 'gnss_hdop', 'gnss_sats', 'ew_noise_rise_db', 'link_cause', 'link_effective'],
+            note: 'The twin analysis at the head: mobility 0 GO / 1 SLOW-GO / 2 NO-GO; relay link 0..100; GNSS fix 0 none..4 RTK fixed; EW noise rise dB and link cause (0 nominal, 1 terrain mask, 2 jammed, 3 equipment; blank when no drill) with the effective link; blank where the recording predates it.',
           },
           'observation.env': { dtype: 'float32', shape: [ENV_KEYS.length], names: ENV_KEYS },
         }
