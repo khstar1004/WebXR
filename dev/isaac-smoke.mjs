@@ -30,7 +30,7 @@ const meta = JSON.parse(await readFile(`${SITE}/terrain.json`, 'utf8'));
 const man = JSON.parse(await readFile(path.join(out, 'manifest.json'), 'utf8'));
 const usda = await readFile(path.join(out, 'yangpyeong.usda'), 'utf8');
 const g = meta.grid;
-check('the whole 513² grid becomes ground, road split off by the twin mask', man.ground.terrain.faces + man.ground.road.faces === (g - 1) ** 2 && man.ground.road.faces > 7000, `${man.ground.road.faces} road quads`);
+check('the whole 513² grid becomes ground, road-edge cells quartered by nearest node', man.ground.terrain.faces + man.ground.road.faces === (g - 1) ** 2 + 3 * man.grid.roadEdgeCellsSplit && man.grid.roadEdgeCellsSplit > 1000 && man.ground.road.faces > 7000, `${man.ground.road.faces} road quads, ${man.grid.roadEdgeCellsSplit} edge cells split`);
 check('the stage is Z-up metres', /upAxis = "Z"/.test(usda) && /metersPerUnit = 1\n/.test(usda));
 // The bake already leaves out their rows; nothing of them may come back here.
 const unrecorded = /k9_thunder|km900|mannequin/i;

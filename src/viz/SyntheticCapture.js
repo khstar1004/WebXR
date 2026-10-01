@@ -203,11 +203,21 @@ function depthMaterial(cut = null) {
 /**
  * One label material per (class, instance) for plain meshes, one per
  * instanced mesh (instance = base + its scatter row), and the terrain's own,
- * which splits road from ground on the baked `road` attribute.
+ * which splits road from ground. With `roadMask` that is the twin's own rule
+ * at every pixel -- the road bit of the grid node nearest the point
+ * (`Heightfield.surfaceAt`) -- rather than the drawn mesh's per-vertex
+ * `road` attribute, which samples every second node and blurs the edge
+ * (road IoU against the twin's bits 0.89; the Blender check found it).
  */
-function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, ground = 1, road = 2, cut = null }) {
+function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, ground = 1, road = 2, cut = null, roadMask = null }) {
+  const mask = terrain && roadMask;
   return new THREE.ShaderMaterial({
-    uniforms: { uCls: { value: cls }, uInst: { value: inst }, ...cutUniforms(cut) },
+    uniforms: {
+      uCls: { value: cls },
+      uInst: { value: inst },
+      ...cutUniforms(cut),
+      ...(mask ? { uRoadMask: { value: roadMask.texture }, uRoadMap: { value: roadMask.map }, uGrid: { value: roadMask.grid } } : {}),
+    },
     vertexShader: /* glsl */ `
       #include <common>
       #include <skinning_pars_vertex>
@@ -215,6 +225,7 @@ function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, 
       ${terrain ? 'attribute float road;' : ''}
       varying float vInst;
       varying float vRoad;
+      ${mask ? 'varying vec2 vXZ;' : ''}
       uniform float uInst;
       ${cut ? CUT_VS_DECL : ''}
       void main() {
@@ -224,6 +235,7 @@ function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, 
         #include <project_vertex>
         vInst = ${instanced ? 'uInst + instIndex' : 'uInst'};
         vRoad = ${terrain ? 'road' : '0.0'};
+        ${mask ? 'vXZ = (modelMatrix * vec4(transformed, 1.0)).xz;' : ''}
         ${cut ? CUT_VS_MAIN : ''}
       }
     `,
@@ -231,10 +243,16 @@ function labelMaterial({ cls = 0, inst = 0, instanced = false, terrain = false, 
       uniform float uCls;
       varying float vInst;
       varying float vRoad;
+      ${mask ? `varying vec2 vXZ;
+      uniform sampler2D uRoadMask;
+      uniform vec4 uRoadMap;
+      uniform float uGrid;` : ''}
       ${cut ? CUT_FS_DECL : ''}
       void main() {
         ${cut ? CUT_FS_MAIN : ''}
-        float cls = ${terrain ? `vRoad > 0.5 ? ${road.toFixed(1)} : ${ground.toFixed(1)}` : 'uCls'};
+        ${mask ? `vec2 node = clamp(floor((vXZ - uRoadMap.xy) * uRoadMap.zw + 0.5), 0.0, uGrid - 1.0);
+        float onRoad = texture2D(uRoadMask, (node + 0.5) / uGrid).r;` : `float onRoad = vRoad;`}
+        float cls = ${terrain ? `onRoad > 0.5 ? ${road.toFixed(1)} : ${ground.toFixed(1)}` : 'uCls'};
         float id = floor(vInst + 0.5);
         float hi = floor(id / 256.0);
         float lo = id - hi * 256.0;
@@ -461,7 +479,7 @@ export class SyntheticCapture {
       } else {
         const key = p.terrain ? `terrain|${ground}|${road}` : `${p.cls}|${p.inst}|${!!p.instanced}|${cut?.key ?? ''}`;
         m = mats.get(key);
-        if (!m) mats.set(key, (m = labelMaterial({ ...p, ground, road, cut })));
+        if (!m) mats.set(key, (m = labelMaterial({ ...p, ground, road, cut, roadMask: p.terrain ? this._roadMask() : null })));
       }
       if (o.isInstancedMesh && !o.geometry.getAttribute('instIndex')) m = voidMat;
       swapped.push([o, o.material]);
@@ -632,6 +650,25 @@ export class SyntheticCapture {
     };
     this.last = { meta, depth, noisy, cls, inst, thermal: thermal.cK };
     return sample;
+  }
+
+  /**
+   * The twin's road bits as a texture, one texel per grid node, for the
+   * terrain's label pass (see `labelMaterial`). Built once.
+   */
+  _roadMask() {
+    if (this._roadMaskCache !== undefined) return this._roadMaskCache;
+    const f = this.terrain?.field;
+    if (!f?.bits) return (this._roadMaskCache = null);
+    const g = f.grid;
+    const data = new Uint8Array(g * g);
+    for (let i = 0; i < g * g; i++) data[i] = (f.bits[i >> 3] >> (i & 7)) & 1 ? 255 : 0;
+    const texture = new THREE.DataTexture(data, g, g, THREE.RedFormat, THREE.UnsignedByteType);
+    texture.minFilter = texture.magFilter = THREE.NearestFilter;
+    texture.generateMipmaps = false;
+    texture.needsUpdate = true;
+    const b = f.bounds;
+    return (this._roadMaskCache = { texture, grid: g, map: new THREE.Vector4(b.minX, b.minZ, (g - 1) / (b.maxX - b.minX), (g - 1) / (b.maxZ - b.minZ)) });
   }
 
   /** A body camera at the rig's height over the operator's spot and heading. */

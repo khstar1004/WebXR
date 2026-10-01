@@ -398,37 +398,57 @@ function groundMeshes() {
   const dz = (b.maxZ - b.minZ) / (g - 1);
   const U = meta.ortho.u;
   const V = meta.ortho.v;
-  const vert = (r, c) => {
-    const x = b.minX + cols[c] * dx;
-    const z = b.minZ + cols[r] * dz;
-    const y = field.at(cols[c], cols[r]);
+  // Half-grid indices: even = a grid node of the mesh, odd = halfway to the next.
+  const node = (h) => (h % 2 === 0 ? cols.at(h / 2) : (cols.at((h - 1) / 2) + cols.at((h + 1) / 2)) / 2);
+  const vert = (R, C) => {
+    const nc = node(C);
+    const nr = node(R);
+    const x = b.minX + nc * dx;
+    const z = b.minZ + nr * dz;
+    const y = Number.isInteger(nc) && Number.isInteger(nr) ? field.at(nc, nr) : field.groundY(x, z);
     const N = field.normal(x, z);
     return { p: toStage(x, y, z), nrm: [N[0], -N[2], N[1]], st: [x * U.scale + U.offset, z * V.scale + V.offset] };
   };
+  // The twin's rule for a point: the road bit of its nearest grid node.
+  const bit = (r, c) => {
+    const i = cols.at(r) * g + cols.at(c);
+    return field.bits ? (field.bits[i >> 3] >> (i & 7)) & 1 : 0;
+  };
   const out = { terrain: { faces: [], map: new Map(), verts: [] }, road: { faces: [], map: new Map(), verts: [] } };
-  const use = (m, r, c) => {
-    const k = r * n + c;
+  const use = (m, R, C) => {
+    const k = R * (2 * n) + C;
     let i = m.map.get(k);
     if (i === undefined) {
       i = m.verts.length;
       m.map.set(k, i);
-      m.verts.push(vert(r, c));
+      m.verts.push(vert(R, C));
     }
     return i;
   };
+  // Counter-clockwise seen from +Z: a higher row is further south (smaller Y).
+  const quad = (m, R0, C0, R1, C1) => m.faces.push(use(m, R1, C0), use(m, R1, C1), use(m, R0, C1), use(m, R0, C0));
+  let split = 0;
   for (let r = 0; r < n - 1; r++) {
     for (let c = 0; c < n - 1; c++) {
-      const x = b.minX + ((cols[c] + cols[c + 1]) / 2) * dx;
-      const z = b.minZ + ((cols[r] + cols[r + 1]) / 2) * dz;
-      const m = field.surfaceAt(x, z) === 'road' ? out.road : out.terrain;
-      // Counter-clockwise seen from +Z: row r+1 is further south (smaller Y).
-      m.faces.push(use(m, r + 1, c), use(m, r + 1, c + 1), use(m, r, c + 1), use(m, r, c));
+      const corners = [bit(r, c), bit(r, c + 1), bit(r + 1, c), bit(r + 1, c + 1)];
+      if (corners.every((v) => v === corners[0])) {
+        quad(corners[0] ? out.road : out.terrain, 2 * r, 2 * c, 2 * r + 2, 2 * c + 2);
+        continue;
+      }
+      // A cell on the road's edge: four quarters, each its own corner's. The
+      // halfway points lie on the cell's edges, so a whole neighbour meets them
+      // without a gap.
+      split++;
+      for (const [dr, dc] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+        const m = corners[dr * 2 + dc] ? out.road : out.terrain;
+        quad(m, 2 * r + dr, 2 * c + dc, 2 * r + dr + 1, 2 * c + dc + 1);
+      }
     }
   }
-  return { out, n };
+  return { out, n, split };
 }
 
-const { out: ground, n: gridN } = groundMeshes();
+const { out: ground, n: gridN, split: splitQuads } = groundMeshes();
 const orthoFile = 'textures/ortho.jpg';
 await sharp(join(SRC, meta.ortho.file)).jpeg({ quality: 92, chromaSubsampling: '4:4:4' }).toFile(join(OUT, orthoFile));
 
@@ -999,7 +1019,7 @@ const manifest = {
   stage: 'yangpyeong.usda',
   variant: AS_WEBXR ? 'webxr: station pads levelled and cleared, as the WebXR field draws it' : 'twin',
   frame,
-  grid: { source: meta.grid, step: STEP, vertsPerSide: gridN },
+  grid: { source: meta.grid, step: STEP, vertsPerSide: gridN, roadEdgeCellsSplit: splitQuads },
   ground: {
     terrain: { faces: ground.terrain.faces.length / 4, points: ground.terrain.verts.length },
     road: { faces: ground.road.faces.length / 4, points: ground.road.verts.length },

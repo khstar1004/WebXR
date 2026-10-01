@@ -109,6 +109,41 @@ export async function run() {
     tested++;
   }
   check('depth on the ground matches the heightfield', tested > 0 && worst < 0.03, `${tested} rays, worst ${(worst * 100).toFixed(2)}%`);
+  {
+    // Road or not, at the point every ground pixel sees: the twin's own rule
+    // (the nearest grid node's road bit), not the mesh's every-second-node
+    // blur. From the UAV over the patrol road, where there is road to judge.
+    const [rx, rz] = T.meta.routes[0].points[60];
+    A.desktop.teleport(rx, rz, rx + 1, rz);
+    await sleep(150);
+    const u = S.capture({ width: 320, height: 200, rig: 'uav' });
+    const UW = 320;
+    const UH = 200;
+    const um = u.meta.camera;
+    const ucam = new THREE.PerspectiveCamera((2 * Math.atan(UH / 2 / um.fy) * 180) / Math.PI, UW / UH, 0.05, 520);
+    ucam.position.fromArray(um.position);
+    ucam.quaternion.fromArray(um.quaternion);
+    ucam.updateMatrixWorld(true);
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(ucam.quaternion);
+    const { cls, depth } = S.last;
+    let n = 0;
+    let ok = 0;
+    let roadPx = 0;
+    for (let py = 0; py < UH; py++) {
+      for (let px = 0; px < UW; px++) {
+        const i = py * UW + px;
+        const c = cls[i];
+        if ((c !== 1 && c !== 2) || !depth[i]) continue;
+        const ray = new THREE.Vector3(((px + 0.5) / UW) * 2 - 1, -(((py + 0.5) / UH) * 2 - 1), 0.5).unproject(ucam).sub(ucam.position).normalize();
+        const q = ucam.position.clone().addScaledVector(ray, depth[i] / 100 / ray.dot(fwd));
+        const road = T.field.surfaceAt(q.x, q.z) === 'road';
+        n++;
+        if (road === (c === 2)) ok++;
+        if (c === 2) roadPx++;
+      }
+    }
+    check("ground pixels are road exactly where the twin's road is", n > 10000 && roadPx > 1000 && ok / n > 0.995, `${((100 * ok) / n).toFixed(2)} % of ${n} ground px (${roadPx} road)`);
+  }
   check('depth range is metric and plausible', m.depth.min_m > 0.05 && m.depth.max_m > 15 && m.depth.max_m < 520, `${m.depth.min_m}..${m.depth.max_m} m`);
 
   // The most visible tree: its pixels' centroid must sit where its scatter
