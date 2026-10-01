@@ -245,6 +245,41 @@ if manifest.get("actors"):
     v = next(a for a in rec["actors"] if a["kind"] == "vehicle")
     check("the vehicle pitches with the grade", max(abs(s_[4]) for s_ in v["samples"]) > 0.01, f"max {math.degrees(max(abs(s_[4]) for s_ in v['samples'])):.1f}°")
 
+# ---- rig cameras (only with --actors and viewpoints.json) -------------------------
+vp_path = os.path.join(sys.argv[3], "viewpoints.json") if len(sys.argv) > 3 else None
+if manifest.get("cameras") and vp_path and os.path.exists(vp_path):
+    vp = json.load(open(vp_path, encoding="utf8"))
+    RIG_H = {"quadruped": 0.55, "humanoid": 1.3, "uav": 25.0}
+    dir_err, fov_err, h_err, n_cam, uav_down = 0.0, 0.0, 0.0, 0, True
+    for c in vp["cameras"]:
+        prim = stage.GetPrimAtPath(f"/World/Cameras/{(c['view'] + '_' + c['rig']).replace('-', '_')}")
+        if not prim:
+            continue
+        n_cam += 1
+        cam = UsdGeom.Camera(prim)
+        m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0)
+        look = m.TransformDir(Gf.Vec3d(0, 0, -1)).GetNormalized()
+        up = m.TransformDir(Gf.Vec3d(0, 1, 0)).GetNormalized()
+        # three.js: rotate (0, 0, -1) by the camera quaternion (x, y, z, w), then (x, y, z) -> (x, -z, y).
+        qx, qy, qz, qw = c["quaternion"]
+        f3 = Gf.Rotation(Gf.Quatd(qw, qx, qy, qz)).TransformDir(Gf.Vec3d(0, 0, -1))
+        u3 = Gf.Rotation(Gf.Quatd(qw, qx, qy, qz)).TransformDir(Gf.Vec3d(0, 1, 0))
+        dir_err = max(dir_err, (look - Gf.Vec3d(f3[0], -f3[2], f3[1])).GetLength(), (up - Gf.Vec3d(u3[0], -u3[2], u3[1])).GetLength())
+        vfov = math.degrees(2 * math.atan(cam.GetVerticalApertureAttr().Get() / (2 * cam.GetFocalLengthAttr().Get())))
+        fov_err = max(fov_err, abs(vfov - c["fovDeg"]))
+        t = m.ExtractTranslation()
+        above = t[2] - ground_at_stage(t[0], t[1])
+        h_err = max(h_err, abs(above - c["aboveGroundM"]))
+        if c["rig"] in RIG_H:
+            h_err = max(h_err, abs(above - RIG_H[c["rig"]]))
+        if c["rig"] == "uav":
+            uav_down &= look[2] < -0.999
+    check("every recorded rig camera is on the stage", n_cam == len(vp["cameras"]) == manifest["cameras"]["count"], n_cam)
+    check("each camera looks where the WebXR capture's camera looked (and is upright the same)", dir_err < 1e-4, f"max {math.degrees(dir_err):.4f}° (6-decimal quaternions, float orient)")
+    check("vertical field of view as the rig's", fov_err < 1e-3, f"max {fov_err:.4f}°")
+    check("each rig at its height over the twin's ground (quadruped 0.55, humanoid 1.3, UAV 25 m)", h_err < 0.011, f"max {h_err * 100:.2f} cm")
+    check("the UAV camera looks straight down", uav_down)
+
 # ---- the sun -----------------------------------------------------------------
 sun = stage.GetPrimAtPath("/World/Lights/Sun")
 m = UsdGeom.Xformable(sun).ComputeLocalToWorldTransform(0)

@@ -1,7 +1,8 @@
 /**
  * The field's moving actors on the Isaac Sim stage: record them twice from
  * the headless field (`tools/actor-tracks.mjs`), check the two runs are the
- * same run, export the stage with them, and -- when a Python has `pxr`
+ * same run (and the same batch viewpoints), export the stage with them and
+ * their rig cameras, and -- when a Python has `pxr`
  * (WEBXR_USD_PYTHON or `python`) -- open it with OpenUSD and check every
  * actor against its recording (`dev/isaac_check.py`).
  *
@@ -26,10 +27,10 @@ for (const k of [0, 1]) {
   for (const line of (r.stdout || '').split('\n')) if (/\[smoke\] (ok|FAIL)/.test(line)) console.log('  [page] ' + line.replace(/^.*\[smoke\] /, ''));
   check(`the field records its actors (run ${k + 1})`, r.status === 0, r.status === 0 ? '' : (r.stderr || r.stdout).slice(-400));
   if (r.status !== 0) process.exit(1);
-  runs.push({ out, text: await readFile(path.join(out, 'tracks.json'), 'utf8') });
+  runs.push({ out, text: await readFile(path.join(out, 'tracks.json'), 'utf8'), views: await readFile(path.join(out, 'viewpoints.json'), 'utf8') });
 }
 const rec = JSON.parse(runs[0].text);
-check('the same ticks give the same run, right-of-way included', runs[0].text === runs[1].text, `${rec.actors.length} actors, ${rec.deconflict.length} right-of-way events`);
+check('the same ticks give the same run, right-of-way included -- and the same viewpoints', runs[0].text === runs[1].text && runs[0].views === runs[1].views, `${rec.actors.length} actors, ${rec.deconflict.length} right-of-way events`);
 
 const stage = path.join(root, 'stage');
 const ex = spawnSync(process.execPath, ['tools/export-isaac.mjs', '--out', stage, '--step', '4', '--actors', runs[0].out], { encoding: 'utf8' });
@@ -47,7 +48,15 @@ if (usdPy) {
   } catch {}
   if (!rep) check('OpenUSD opens and checks the stage', false, (r.stderr || r.stdout).slice(-600));
   // The ground checks are the plain smoke's; here the actors and the whole stage's health.
-  else for (const c of rep.checks.filter((c) => /actor|clock|kinematic|rolls|vehicle|label|composition|validators/.test(c.name))) check(`[usd] ${c.name}`, c.ok, c.detail.length < 140 ? c.detail : '');
+  else for (const c of rep.checks.filter((c) => /actor|clock|kinematic|rolls|vehicle|label|composition|validators|camera|field of view|rig|UAV/.test(c.name))) check(`[usd] ${c.name}`, c.ok, c.detail.length < 140 ? c.detail : '');
+  // The Replicator script's pure half against what WebXR writes.
+  const y = spawnSync(usdPy, ['dev/isaac_synth_check.py', stage, runs[0].out], { encoding: 'utf8' });
+  let ys = null;
+  try {
+    ys = JSON.parse(y.stdout.trim().split('\n').at(-1));
+  } catch {}
+  if (!ys) check('the Replicator helpers check out', false, (y.stderr || y.stdout).slice(-600));
+  else for (const c of ys.checks) check(`[replicator] ${c.name}`, c.ok, c.detail.length < 140 ? c.detail : '');
 } else console.log('  (no python with pxr -- pip install usd-core, or set WEBXR_USD_PYTHON: OpenUSD checks skipped)');
 
 await rm(root, { recursive: true, force: true });

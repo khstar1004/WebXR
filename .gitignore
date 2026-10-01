@@ -12,3 +12,6 @@ assets-src/.pangyo.tex.glb
 # app only ever loads the baked results in public/. Keep them out of history.
 assets-src/models/
 assets-src/*.glb
+
+# Python bytecode from the Isaac helpers
+__pycache__/

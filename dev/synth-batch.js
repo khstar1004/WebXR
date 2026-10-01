@@ -8,19 +8,10 @@
  * Viewpoints are every bay's stand point facing its bench, then `views` more
  * drawn on the walk mask from `seed` -- the same seed gives the same set.
  */
+import { batchViews } from '/dev/batch-views.js';
+
 const TAG = '[smoke]';
 const CHUNK = 6000;
-
-function prng(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 export async function run() {
   const A = window.AAF;
@@ -45,18 +36,7 @@ export async function run() {
   await sleep(300);
 
   // Viewpoints: the bays, then seeded walkable points with a heading each.
-  const views = A.factory.stations.map((st, i) => ({ id: `bay${String(i + 1).padStart(2, '0')}`, x: st.standPoint.x, z: st.standPoint.z, lookX: st.position.x, lookZ: st.position.z, pitch: -0.15 }));
-  const rnd = prng(plan.seed ?? 7);
-  const b = T.spec.bounds;
-  let tries = 0;
-  while (views.length < A.factory.stations.length + (plan.views ?? 4) && tries++ < 5000) {
-    const x = b.x0 + rnd() * (b.x1 - b.x0);
-    const z = b.z0 + rnd() * (b.z1 - b.z0);
-    if (!T.walkable(x, z)) continue;
-    const yaw = rnd() * Math.PI * 2;
-    views.push({ id: `rnd${String(views.length).padStart(3, '0')}`, x, z, lookX: x + Math.sin(yaw) * 10, lookZ: z + Math.cos(yaw) * 10, pitch: -0.05 - rnd() * 0.25 });
-  }
-  const limit = plan.maxViews ? views.slice(0, plan.maxViews) : views;
+  const limit = batchViews(A, T, { views: plan.views ?? 4, seed: plan.seed ?? 7, maxViews: plan.maxViews });
 
   let n = 0;
   let failed = 0;

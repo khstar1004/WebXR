@@ -11,9 +11,16 @@
  * run every time. The operator is not in it -- nobody gives way to them.
  *
  * `?tracks=<seconds>,<hz>` (default 120 s sampled at 10 Hz, stepped at 30 Hz).
+ *
+ * Also the synthetic batch's viewpoints (`dev/batch-views.js`, `?views=<n>,<seed>`,
+ * default 4,7 as `npm run synth:batch`) with every body rig's camera there,
+ * read off the capture itself (`SyntheticCapture.rigCamera`, the operator's
+ * camera for `eye`) -- so an Isaac camera is the camera a WebXR sample of
+ * that view was taken from, not a re-derivation of it.
  */
 import { ActorSystem } from '/src/world/Actors.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { batchViews } from '/dev/batch-views.js';
 
 const TAG = '[smoke]';
 const CHUNK = 6000;
@@ -77,9 +84,38 @@ export async function run() {
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     send(`model:${a.kind}`, btoa(bin));
   }
+  // The viewpoints and their cameras.
+  const A = window.AAF;
+  const S = A.synthetic;
+  const [nViews, seed] = (new URLSearchParams(location.search).get('views') || '4,7').split(',').map(Number);
+  const cams = [];
+  if (S && A.desktop) {
+    document.getElementById('btn-desktop')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    const r6 = (v) => Math.round(v * 1e6) / 1e6;
+    for (const v of batchViews(A, T, { views: nViews, seed })) {
+      A.desktop.teleport(v.x, v.z, v.lookX, v.lookZ);
+      A.desktop.pitch = v.pitch;
+      await new Promise((r) => setTimeout(r, 120));
+      A.engine.renderFrame?.();
+      for (const rig of ['eye', 'quadruped', 'humanoid', 'uav']) {
+        const cam = rig === 'eye' ? A.engine.camera : S.rigCamera(rig);
+        if (!cam) continue;
+        cam.updateMatrixWorld(true);
+        const p = cam.getWorldPosition(cam.position.clone());
+        const q = cam.getWorldQuaternion(cam.quaternion.clone());
+        // Height over the WebXR ground: the bays stand on levelled pads the twin's ground does not have.
+        cams.push({ view: v.id, rig, position: p.toArray().map(r6), quaternion: q.toArray().map(r6), fovDeg: cam.fov, aboveGroundM: r6(p.y - T.groundY(p.x, p.z)), near: cam.near, far: cam.far });
+      }
+    }
+  }
+  send('views', JSON.stringify({ seed, views: nViews, note: 'three.js world frame (x east, y up, z south); camera looks down its -Z, fov vertical', cameras: cams }));
+  const viewsOk = cams.length >= 4 * 4;
+  console.log(`${TAG} ${viewsOk ? 'ok  ' : 'FAIL'} ${cams.length} rig cameras at ${new Set(cams.map((c) => c.view)).size} batch viewpoints`);
+
   const level = roll < 1e-6 && pitched > 0.01;
   console.log(`${TAG} ${level ? 'ok  ' : 'FAIL'} the vehicle pitches on its own axle and never rolls  pitch to ${((pitched * 180) / Math.PI).toFixed(1)}°, roll ${((Math.asin(Math.min(1, roll)) * 180) / Math.PI).toFixed(3)}°`);
-  const ok = level && tracks.length >= 3 && tracks.every((t) => t.samples.length === Math.floor(steps / every) + 1);
+  const ok = viewsOk && level && tracks.length >= 3 && tracks.every((t) => t.samples.length === Math.floor(steps / every) + 1);
   console.log(`${TAG} ${ok ? 'ok  ' : 'FAIL'} ${tracks.length} actors, ${tracks[0]?.samples.length} samples each, ${events.length} right-of-way events`);
   console.log(`${TAG} done: ${ok ? 1 : 0}/1 passed`);
 }

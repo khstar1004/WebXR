@@ -836,6 +836,18 @@ Isaac에서 Play를 누르면 필드에서 움직인 그대로 움직입니다(�
 이 과정에서 **지원 차량 경사 버그**를 고쳤습니다. 피치를 월드 x축으로 돌리고 있어서 동서로 달리면 차가 최대 5.8° 옆으로 기울었습니다(합성 프레임에도 그대로 찍힘).
 지금은 방위 → 차축 피치 순서로 돌고 기울기는 0°입니다.
 
+**Isaac에서 합성 데이터를 같은 형식으로**: 같은 기록이 합성 배치의 시점도 함께 남깁니다.
+시점은 베이 8곳에 `--views`/`--seed`로 고른 무작위 보행 지점을 더한 것으로, `synth:batch`와 같은 생성기(`dev/batch-views.js`)를 씁니다.
+각 시점에서 리그 카메라 4종(조작자 눈 · 사족 0.55 m · 휴머노이드 1.3 m · UAV 25 m 하향)의 실제 자세와 화각을 WebXR 캡처에서 그대로 읽어
+`/World/Cameras/<시점>_<리그>` USD 카메라로 씁니다(높이는 지면 기준 — 베이 패드는 트윈 지면에 없으므로).
+Isaac Sim 안에서 `tools/isaac/replicator_yangpyeong.py --stage … --out dataset-isaac [--rigs] [--views] [--times 0,30,60]`을 실행하면
+그 카메라들로 Replicator가 RGB · 시야 깊이(cm) · 클래스 · 인스턴스를 렌더해 **WebXR 배치와 같은 파일 구조·클래스 표·카메라 규약**(mapled 프레임, OpenGL)으로 씁니다.
+같은 시점·리그의 WebXR 표본과 Isaac 표본을 픽셀 단위로 비교하거나 섞을 수 있습니다.
+`--times`는 기록된 객체 궤적의 몇 초 시점에서 찍을지입니다.
+이 PC에는 Isaac Sim이 없어 **Replicator 호출 부분은 실행해 보지 않았습니다**.
+검증한 것은 순수 변환부(`yangpyeong_synth.py`)입니다. 클래스 표가 SyntheticCapture와 일치하는지, 카메라 자세가 WebXR 표본 값으로 되돌아오는지(0.00 mm),
+초점거리(px)가 같은지, 의미 분할 id 변환과 깊이 변환이 맞는지, 그리고 스크립트가 컴파일되는지입니다.
+
 `npm run test:isaac`가 내보내기 결과를 확인합니다. `pxr`이 있는 Python이 있으면(`pip install usd-core`, 또는 `WEBXR_USD_PYTHON=<python>`)
 `dev/isaac_check.py`가 **OpenUSD로 직접 열어** 다음을 봅니다(없으면 이 부분은 건너뜀):
 - 합성 오류 0
@@ -925,6 +937,13 @@ Semantic·Instance Label)" 항목입니다. 라벨은 픽셀 추정이 아니라
   thermal_ck.npy, class.npy, instance.npy}`와 `meta/samples.jsonl · classes.json · info.json`(계획, 조건별 수,
   클래스 픽셀 합계)으로 씁니다. 같은 계획·시드면 같은 지점입니다. `--max-views N`은 앞에서부터 N개(베이 우선).
   `npm run test:batch`가 최소 계획으로 전 과정을 확인합니다.
+  **고친 결함 (2026-10)**: 같은 시점을 Isaac 스테이지에서 렌더해 비교하다 두 가지가 드러났습니다.
+  (1) 수목 인스턴스는 0.4 s마다 머리 위치 기준으로만 갱신돼서, 멀리 순간이동한 직후의 표본은 150 m 밖 옛 위치의 숲을 그렸습니다.
+  rnd008의 경우 2 m 앞 활엽수·4 m 앞 바위가 라벨에서도 RGB에서도 빠졌습니다.
+  (2) 갱신 직후 첫 렌더는 새 인스턴스 버퍼를 빠뜨려(SwiftShader) RGB에서만 빠지고 라벨에는 있었습니다.
+  이제 캡처는 카메라 위치로 숲을 다시 고르고, 바뀌었으면 버리는 렌더를 한 번 먼저 합니다.
+  rnd008의 수목 픽셀은 12.7k → 49.7k, 암석은 0 → 26k가 됐습니다. `test:synth`가 순간이동 직후 첫 RGB와 둘째 RGB가 같은지 확인합니다.
+  **이전에 만든 배치는 다시 생성하는 것이 좋습니다.**
 - **LeRobot 변환**: `node tools/to-lerobot.mjs session.jsonl out --synthetic yp-synthetic-*.jsonl` —
   필드 세션이면 프레임 표에 `observation.terrain`(고도·경사·노면) · `observation.field`(기동성 4종 ·
   중계소 · GNSS 측위·HDOP·위성 수) · `observation.env`(시정·강수·…·태양 고도·조도·착엽률·기온) 열이

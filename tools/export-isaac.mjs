@@ -650,6 +650,49 @@ if (ACTORS) {
 }
 const endTime = actorRec ? Math.round(actorRec.durationS * actorRec.hz) : 0;
 
+// The synthetic batch's viewpoints, one camera per body rig, read off the
+// WebXR capture (`viewpoints.json` beside the tracks). A three.js camera and
+// a USD camera both look down their own -Z with +Y up, so the stage
+// orientation is the frame change (+90 deg about X: y up -> Z up, z south ->
+// -Y) times the camera's own. Height is kept over the ground, not absolute:
+// the bays stand on WebXR pads the twin's ground does not have.
+const CAM_W = Number(arg('--width', 320));
+const CAM_H = Number(arg('--height', 200));
+const cameraPrims = [];
+let viewRec = null;
+if (ACTORS) {
+  viewRec = JSON.parse(await readFile(join(ACTORS, 'viewpoints.json'), 'utf8').catch(() => 'null'));
+  const H_AP = 20.955;
+  const V_AP = (H_AP * CAM_H) / CAM_W;
+  const qm = [Math.SQRT1_2, Math.SQRT1_2, 0, 0];
+  const qmul = ([aw, ax, ay, az], [bw, bx, by, bz]) => [aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw];
+  for (const c of viewRec?.cameras || []) {
+    const [x, , z] = c.position;
+    const [qx, qy, qz, qw] = c.quaternion;
+    const q = qmul(qm, [qw, qx, qy, qz]);
+    const focal = V_AP / (2 * Math.tan((c.fovDeg * Math.PI) / 360));
+    cameraPrims.push(
+      [
+        `        def Camera "${ident(`${c.view}_${c.rig}`)}"`,
+        `        {`,
+        `            float focalLength = ${f6(focal)}`,
+        `            float horizontalAperture = ${H_AP}`,
+        `            float verticalAperture = ${f6(V_AP)}`,
+        `            float2 clippingRange = (${f6(Math.max(0.05, c.near || 0.05))}, ${f6(Math.max(520, c.far || 520))})`,
+        `            custom string webxr:view = ${str(c.view)}`,
+        `            custom string webxr:rig = ${str(c.rig)}`,
+        `            custom double webxr:fovDeg = ${f6(c.fovDeg)}`,
+        `            custom int webxr:width = ${CAM_W}`,
+        `            custom int webxr:height = ${CAM_H}`,
+        `            double3 xformOp:translate = ${vec(toStage(x, groundY(x, z) + c.aboveGroundM, z))}`,
+        `            quatf xformOp:orient = ${vec(q)}`,
+        `            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]`,
+        `        }`,
+      ].join('\n'),
+    );
+  }
+}
+
 // Colliders: the walk mask's obstacles (`Terrain._buildMask`), invisible.
 const colliders = [];
 const disc = (name, x, z, r, h, why) => {
@@ -896,6 +939,16 @@ Z up, metres, X east, Y north, origin at the block centre. See customLayerData w
         '',
       ]
     : []),
+  ...(cameraPrims.length
+    ? [
+        '    def Xform "Cameras"',
+        '    {',
+        `        custom string webxr:note = ${str(`The synthetic batch's viewpoints (seed ${viewRec.seed}), one camera per body rig, as the WebXR capture places them. Render at ${CAM_W}x${CAM_H} (the aperture is set for that aspect); tools/isaac/replicator_yangpyeong.py does.`)}`,
+        cameraPrims.join('\n'),
+        '    }',
+        '',
+      ]
+    : []),
   '    def Scope "Robots"',
   '    {',
   '        custom string webxr:note = "Put robots here (e.g. /World/Robots/QDOG_03) and pass that path to isaac_bridge.py --prim."',
@@ -939,6 +992,7 @@ const manifest = {
   rangeTargets: targets.length,
   routes: (meta.routes || []).map((r) => ({ id: r.id, points: r.points.length })),
   skippedModels: Object.fromEntries(skipped),
+  cameras: cameraPrims.length ? { count: cameraPrims.length, width: CAM_W, height: CAM_H, seed: viewRec.seed, views: [...new Set(viewRec.cameras.map((c) => c.view))] } : null,
   actors: actorRec ? { hz: actorRec.hz, durationS: actorRec.durationS, endTimeCode: endTime, ids: actorRec.actors.map((a) => a.id) } : null,
   sun: { date: DATE, time: TIME, altitudeDeg: sunAt.altitudeDeg, azimuthDeg: sunAt.azimuthDeg, towardSunEnu: sunAt.enu },
 };
@@ -947,5 +1001,6 @@ console.log(
   `[export-isaac] ${OUT}\n  ground ${manifest.ground.terrain.faces + manifest.ground.road.faces} quads (${manifest.ground.road.faces} road), ` +
     `${byModel.size} prototypes, ${instanceCount} instances, ${colliders.length} colliders, ${targets.length} range props` +
     (actorRec ? `, ${actorRec.actors.length} actors over ${actorRec.durationS} s` : '') +
+    (cameraPrims.length ? `, ${cameraPrims.length} rig cameras` : '') +
     (skipped.size ? `\n  not exported (unshipped models): ${[...skipped].map(([k, v]) => `${k}×${v}`).join(', ')}` : ''),
 );
