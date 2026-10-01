@@ -806,6 +806,39 @@ kind · clearance_m · ttc_s` — 위험 이상 구간은 학습에서 걸러내
 띄워 콘솔처럼 `hello`로 붙어, 텔레메트리 자세(블록 중심 +10 m 동쪽 → 150.8 m E)·콘솔 명령의 필드 도달·필드가
 조용해지면 링크 품질 100 → 0(DEGRADED)까지 끝에서 끝으로 확인합니다(콘솔 UI 자체는 범위 밖).
 
+**Isaac Sim 장면 내보내기** (전략 문서 1번 과제 "양평훈련장 Digital Twin 구축 (Isaac Sim)"):
+`npm run export:isaac`(`tools/export-isaac.mjs`, 옵션 `--out --step --date --time`)이 이 앱이 싣는 베이크
+패키지를 그대로 **USDA 텍스트 스테이지**로 씁니다(USD 라이브러리 설치 불필요) → `dist/isaac/yangpyeong/yangpyeong.usda`
+를 Isaac Sim에서 File › Open. 담기는 것:
+- **지면**: 트윈의 513² 높이장 전부(262 144 쿼드)에 정사영상(JPEG — Isaac은 WebP를 못 읽음)을 입힌 두 메시(트윈 도로 마스크로 나눈 `Terrain`·`Road`).
+  둘 다 삼각 메시 충돌체이고 물리 재질이 다릅니다(마찰 0.8 / 0.7).
+- **수목·시설물 1 898개**: 모델 28종을 각각 프로토타입 레이어(`models/<id>.usda`, Z-up, 바닥 z = 0)로 두고 PointInstancer로 배치합니다.
+  위치·높이·방위는 `Terrain._loadModels`와 같은 `terrain.json` 행에서 나오고, 인스턴스마다 `webxr:source`(`rows:12` 등)가 붙습니다.
+  출처 미기록 모델 3종(K9·KM900·표적 마네킹)은 빠집니다.
+- **충돌체 1 228개**: 보행 마스크(`Terrain._buildMask`)의 장애물(줄기·바위·시설·텐트 풋프린트)을 보이지 않는 원기둥/상자로 둡니다.
+  그래서 Isaac에서 로봇이 부딪히는 곳이 WebXR 조작자가 막히는 곳과 같습니다.
+- 사격장 표적, 순찰 경로(BasisCurves)와 출발 지점, 해당 날짜·시각의 NOAA 태양 방향(DistantLight), 물리 씬(−Z 중력).
+- **Replicator 라벨**: 합성 캡처 클래스 표(terrain·road·tree·undergrowth·rock·structure·range_target)입니다.
+  Isaac 4.x의 `SemanticsAPI`와 5.x의 `SemanticsLabelsAPI`를 둘 다 씁니다.
+
+좌표는 **Z-up 미터, X 동 · Y 북, 원점 블록 중심, 고도 그대로**이고, 트윈의 `isaac_bridge.py`가 자세를 읽는 프레임입니다.
+물리는 실제 크기로 두고, 콘솔 지도 축척(×15.08, 남북 ×15.09)은 `customLayerData["webxr:twinFrame"]`에 기록합니다.
+`tools/isaac/yangpyeong_frame.py`의 `to_console()`을 `isaac_bridge.py`의 `_read_pose`(ADAPT ME)에 넣으면 콘솔에
+TwinLink와 같은 위치로 찍힙니다(속도 명령은 ÷scale). 출처 고지는 `CREDITS.md`를 함께 복사합니다.
+
+`npm run test:isaac`가 내보내기 결과를 확인합니다. `pxr`이 있는 Python이 있으면(`pip install usd-core`, 또는 `WEBXR_USD_PYTHON=<python>`)
+`dev/isaac_check.py`가 **OpenUSD로 직접 열어** 다음을 봅니다(없으면 이 부분은 건너뜀):
+- 합성 오류 0
+- 모든 면이 +Z를 향하는지
+- 정점 높이가 높이장과 맞는지(독립 쌍선형 보간, 오차 0.00 cm)
+- 인스턴스의 위치·높이가 원본 행과 같은지
+- 라벨 두 스키마가 일치하는지
+- 재질·텍스처 파일, 충돌체 접지, 태양 방향
+- OpenUSD 검증기 28개
+
+Blender 5.2의 USD 가져오기로도 렌더해 정사영상과 도로·숙영지 배치가 맞는 것을 봤습니다.
+**Isaac Sim 자체에서는 아직 열어 보지 않았습니다**(이 PC에 없음). PhysX 충돌 동작과 RTX 렌더는 Isaac에서 처음 확인해야 합니다.
+
 **시연 투어** (`?demo=1` 또는 콘솔 `AAF.demo.start()` / `stop()`, `ui/DemoTour.js`): 발표용으로 8개 장면을
 자동 순회합니다 — 가을 아침 숙영지 → UGV 기동성 레이어(사격장 사면) → 중계소 통신 커버리지 → 우천 진흙화 →
 1월 적설과 순찰 사족로봇 → 전자전 집중 방해와 통신 두절(최종 교신 지점 표지) → 지원 차량 근접 경고 → 1월

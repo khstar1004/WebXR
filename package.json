@@ -37,6 +37,8 @@
     "test:twin": "node dev/twin-smoke.mjs",
     "test:gateway": "node dev/twin-gateway-e2e.mjs",
     "bake:terrain": "node tools/bake-terrain.mjs",
+    "export:isaac": "node tools/export-isaac.mjs",
+    "test:isaac": "node dev/isaac-smoke.mjs",
     "test": "node dev/test-all.mjs",
     "test:data": "node dev/data-smoke.mjs"
   },

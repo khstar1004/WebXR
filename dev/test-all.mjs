@@ -20,6 +20,8 @@ const SUITES = [
   // The real console gateway (from the twin repo, skipped without it) fed by the field.
   ['gateway', [node, 'dev/twin-gateway-e2e.mjs']],
   ['party', [node, 'dev/party-smoke.mjs']],
+  // The Isaac Sim stage; opened with OpenUSD when a Python has pxr (WEBXR_USD_PYTHON).
+  ['isaac', [node, 'dev/isaac-smoke.mjs']],
   ...(quick
     ? []
     : [
