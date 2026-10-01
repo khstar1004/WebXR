@@ -49,6 +49,9 @@ export const CLASSES = [
   { id: 13, name: 'mud', ko: '진흙', color: 0x5a4632 },
   { id: 14, name: 'snow', ko: '적설', color: 0xe8edf2 },
   { id: 15, name: 'ice', ko: '빙판', color: 0x9fd3e6 },
+  { id: 16, name: 'person', ko: '인원', color: 0xff1493 },
+  { id: 17, name: 'vehicle', ko: '차량', color: 0x8a2be2 },
+  { id: 18, name: 'quadruped_robot', ko: '사족로봇', color: 0x00ced1 },
 ];
 const KIND_CLASS = { broadleaf: 3, conifer: 3, undergrowth: 4, rock: 5, installation: 6 };
 
@@ -259,8 +262,9 @@ export class SyntheticCapture {
    * @param {THREE.Object3D[]} [o.hide] never in any synthetic frame (spatial UI)
    * @param {() => object} [o.context] conditions/sun/episode for the meta
    */
-  constructor(engine, { terrain, world, factory = null, replay = () => null, hide = [], context = () => ({}), hands = null }) {
+  constructor(engine, { terrain, world, factory = null, replay = () => null, hide = [], context = () => ({}), hands = null, actors = () => null }) {
     this.engine = engine;
+    this.actors = actors;
     this.hands = hands;
     this.terrain = terrain;
     this.world = world;
@@ -318,6 +322,8 @@ export class SyntheticCapture {
     if (targets) for (const o of targets.children) claim(o, 12, 'range_target');
     claim(T.root.getObjectByName('range_marker'), 12, 'range_marker');
     for (const g of this.world?.grabbables || []) if (g.object?.visible) claim(g.object, 8, g.tag || g.label || 'object');
+    // Moving actors: one instance each, with their own class.
+    for (const a of this.actors?.()?.actors || []) claim(a.obj, a.obj.userData.actorClass, a.id);
     const robot = this.replay?.();
     if (robot?.group) claim(robot.group, 9, 'replay_humanoid');
     this.engine.scene.traverse((o) => {

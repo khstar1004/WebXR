@@ -83,6 +83,9 @@ export function surfaceTemperature(cls, env, sunFacing = 1, instHash = 0) {
   if (cls === 0) return T - (22 - 17 * clamp(env.cloud, 0, 1));
   if (cls === 9) return T + 16 + instHash * 2; // motors and electronics run warm
   if (cls === 10) return Math.max(T + 6, 31 + instHash); // skin, cooled in the cold
+  if (cls === 16) return Math.max(T + 9, 24 + instHash); // a clothed person: warm through the kit
+  if (cls === 17) return T + 9 + 10 * Math.pow(day, 0.8) * sky + instHash; // engine and a sunlit body
+  if (cls === 18) return T + 12 + instHash; // a walking robot's actuators
   const s = SURFACE[cls] || SURFACE[7];
   const [abs, gain, cool, kind] = s;
   const facing = kind === 'ground' || kind === 'mass' || kind === 'snow' ? Math.max(0.2, sunFacing) : 0.7;

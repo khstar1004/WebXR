@@ -50,6 +50,8 @@ export class ActionLogger {
     this.fieldAt = null;
     /** () -> [contact state, contingency, commands delivered 0/1] (`LostComms.js`). */
     this.contactAt = null;
+    /** () -> [[kind code, x, z, yaw], ...] for every moving actor on the field (`Actors.js`). */
+    this.actorsAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -352,6 +354,8 @@ export class ActionLogger {
     }
     // Whether the robot could hear this frame's command at all.
     if (this.contactAt) frame.lc = this.contactAt();
+    // Where everything else that moves was, so a frame's scene can be rebuilt.
+    if (this.actorsAt) frame.ac = this.actorsAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }

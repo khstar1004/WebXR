@@ -511,6 +511,65 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   void IDS;
 }
 
+/* ---- moving actors --------------------------------------------------------- */
+{
+  const { ActorSystem } = await import('../src/world/Actors.js');
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  const A = new ActorSystem(live);
+  const kinds = A.actors.map((a) => a.kind);
+  check('the field has a patrol quadruped, a vehicle and soldiers', kinds.includes('quadruped') && kinds.includes('vehicle') && kinds.filter((k) => k === 'person').length === 3, A.roster.map((r) => r.id).join(' '));
+  const q = A.actors.find((a) => a.kind === 'quadruped');
+  const v = A.actors.find((a) => a.kind === 'vehicle');
+  let onRoad = 0;
+  let personOpen = 0;
+  let personN = 0;
+  let vOff = 0;
+  const start = { x: q.x, z: q.z };
+  // Long enough to reach the end of the 190 m road and turn back.
+  for (let i = 0; i < 200; i++) {
+    A.update(1);
+    // On the twin's route polyline itself (the road raster is narrower than
+    // an interpolated point's cell, so 'is this cell road' undercounts).
+    let dq = Infinity;
+    const P = meta.routes[0].points;
+    for (let k = 1; k < P.length; k++) {
+      const [ax, az] = P[k - 1];
+      const [bx, bz] = P[k];
+      const L2 = (bx - ax) ** 2 + (bz - az) ** 2 || 1;
+      const t = Math.max(0, Math.min(1, ((q.x - ax) * (bx - ax) + (q.z - az) * (bz - az)) / L2));
+      dq = Math.min(dq, Math.hypot(q.x - (ax + (bx - ax) * t), q.z - (az + (bz - az) * t)));
+    }
+    if (dq < 0.05) onRoad++;
+    if (i > 0 && Math.hypot(q.x - (A._lastQx ?? q.x), q.z - (A._lastQz ?? q.z)) > 2) A._jump = true;
+    A._lastQx = q.x;
+    A._lastQz = q.z;
+    let best = Infinity;
+    for (const [x, z] of meta.routes[0].points) best = Math.min(best, Math.hypot(x - v.x, z - v.z));
+    vOff += best;
+    for (const a of A.actors.filter((x) => x.kind === 'person')) {
+      personN++;
+      if (live.mask.walkable(a.x, a.z)) personOpen++;
+    }
+  }
+  check("the quadruped walks the twin's patrol route, out and back without jumping", onRoad === 200 && !A._jump, `${onRoad}/200 s on the route`);
+  check('the vehicle keeps to the right of the same road', vOff / 200 > 1.2 && vOff / 200 < 3.5, `${(vOff / 200).toFixed(2)} m off the centreline`);
+  check('soldiers stay on walkable ground', personOpen / personN > 0.97, `${personOpen}/${personN}`);
+  const B = new ActorSystem(live);
+  B.update(200);
+  check('actors are a function of field time', JSON.stringify(A.snapshot()) === JSON.stringify(B.snapshot()));
+  const Cq = new ActorSystem(live);
+  const p0 = { ...Cq.actors[0] };
+  Cq.update(10);
+  const moved = Math.hypot(Cq.actors[0].x - p0.x, Cq.actors[0].z - p0.z);
+  check('the quadruped trots at about its speed', moved > 9 && moved <= 12.01, `${moved.toFixed(1)} m in 10 s`);
+  void start;
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

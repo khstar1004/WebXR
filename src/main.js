@@ -66,6 +66,7 @@ import { setHighContrast as paintHighContrast } from './ui/xr/ui2d.js';
 import { MultiCam } from './viz/MultiCam.js';
 import { SyntheticCapture } from './viz/SyntheticCapture.js';
 import { ContactMonitor, CONTACT_KO, ACTION_KO } from './world/LostComms.js';
+import { ActorSystem } from './world/Actors.js';
 import { AnnotationStore } from './data/Annotations.js';
 import { TUNING, LAYOUT } from './config.js';
 
@@ -827,6 +828,13 @@ if (terrain?.analysis) logger.fieldAt = (x, z) => terrain.fieldAt(x, z);
  * command could have been delivered at all.
  */
 const contact = terrain?.analysis ? new ContactMonitor() : null;
+// The field's moving actors (patrol quadruped, utility vehicle, soldiers);
+// `?actors=0` leaves the training area empty.
+const actors = terrain?.analysis && new URLSearchParams(location.search).get('actors') !== '0' ? new ActorSystem(terrain) : null;
+if (actors) {
+  engine.scene.add(actors.root);
+  logger.actorsAt = () => actors.snapshot();
+}
 let contactClockMs = 0;
 let contactBeacon = null;
 const contactLink = () => {
@@ -907,6 +915,7 @@ if (terrain) {
       logger.episode.mission = logger.episode.mission || missionOf(specOf(taskId)) || missionOf(taskId);
       logger.episode.site = siteId;
       logger.episode.weather = terrain?.weather?.id || 'indoor';
+      if (actors) logger.episode.actors = actors.roster;
       // Arm the robot's lost-comms contingency while it can still hear it.
       if (contact) {
         contact.step(contactClockMs, contactLink());
@@ -934,6 +943,7 @@ const synthetic = terrain
       world,
       factory,
       hands,
+      actors: () => actors,
       replay: () => replay,
       hide: [spatial.root],
       context: () => {
@@ -2748,6 +2758,7 @@ engine.add((dt, t) => {
   multicam.update(dt);
   if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) synthetic.update(dt, logger);
   updateContact(dt);
+  actors?.update(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
     ...logger.totals,
@@ -3334,7 +3345,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

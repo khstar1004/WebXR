@@ -198,6 +198,19 @@ export async function run() {
   const lines = S.exportJSONL().split('\n').map((l) => JSON.parse(l));
   check('the set exports as JSONL: a header, then one sample a line', lines[0].t === 'synthetic_set' && lines.length === auto.length + 1 && lines.slice(1).every((l) => l.t === 'synthetic' && l.class_u8_b64), `${lines.length} lines`);
   S.buffer.length = 0;
+  // A moving actor in view is labelled as itself, and reads warm.
+  {
+    const q = A.actors.actors.find((a) => a.kind === 'quadruped');
+    A.desktop.teleport(q.x + Math.sin(q.yaw) * 4, q.z + Math.cos(q.yaw) * 4, q.x, q.z);
+    A.desktop.pitch = -0.3;
+    await sleep(200);
+    const qs = S.capture({ width: W, height: H });
+    const qh = qs.meta.semantic.histogram.quadruped_robot || 0;
+    const qt = qs.meta.thermal.mean_c_by_class;
+    check('the patrol robot is labelled with its own class and instance', qh > 30 && qs.meta.instance.objects.some((o) => o.label === 'PATROL-Q1' && o.cls === 18), `${qh} px`);
+    check('...and is warmer than the ground in LWIR', qt.quadruped_robot > (qt.terrain ?? qt.road ?? qt.snow), JSON.stringify({ robot: qt.quadruped_robot, ground: qt.terrain ?? qt.road }));
+  }
+
   // More rigs, and the sensor-noised depth beside the clean one.
   const uav = S.capture({ width: 160, height: 100, rig: 'uav' });
   const up = uav.meta.camera.position;

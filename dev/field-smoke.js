@@ -227,6 +227,8 @@ export async function run() {
   check('the bounding report says whether the range OP could see the operator', !!boundEv && typeof boundEv.d.op_visible === 'boolean' && boundEv.d.op_distance_m > 0, boundEv ? JSON.stringify(boundEv.d) : 'no bound event');
   const sunFrames = eps.flatMap((e) => e.frames).filter((f) => typeof f.env?.sun_alt_deg === 'number' && f.env.lux > 0 && f.env.optical);
   check('every field frame carries the sun and the light it makes', sunFrames.length === eps.reduce((n, e) => n + e.frames.length, 0), `${sunFrames.length} frames · ${eps[0]?.frames[0]?.env?.clock} alt ${eps[0]?.frames[0]?.env?.sun_alt_deg}°`);
+  const acFrames = eps.flatMap((e) => e.frames).filter((f) => Array.isArray(f.ac) && f.ac.length === 5 && f.ac.every((a) => a.length === 4));
+  check('every field frame records where the moving actors were', acFrames.length === eps.reduce((n, e) => n + e.frames.length, 0) && eps.every((e) => e.actors?.length === 5), `${acFrames.length} frames · ${eps[0]?.actors?.map((a) => a.id).join(' ')}`);
   const lcFrames = eps.flatMap((e) => e.frames).filter((f) => Array.isArray(f.lc) && f.lc.length === 3);
   check('every field frame says whether its command could be delivered', lcFrames.length === eps.reduce((n, e) => n + e.frames.length, 0) && lcFrames.every((f) => f.lc[2] === 1), `${lcFrames.length} frames`);
   check('every episode arms a lost-comms contingency at the start', eps.every((e) => e.events.some((v) => v.e === 'contingency_armed' && v.d.action)), eps[0]?.events.find((v) => v.e === 'contingency_armed')?.d.ko);
