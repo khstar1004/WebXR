@@ -71,15 +71,39 @@ export async function run() {
   conditionPanel.onSelect('clock:630');
   conditionPanel.onSelect('ew:toggle');
   const b3 = A.factory.stations[2].position;
+  check('the drill starts at the training level', T.ewLevel === 1);
   const ewHere = T.analysisAt(b3.x, b3.z)?.ew;
   T.setLayer('ew');
   check('the panel runs the EW drill and the overlay shows it', T.ewActive && ewHere?.cause === 'JAMMED' && !!T._layerUniforms.uLayer.value, `${ewHere?.ko} +${ewHere?.noise_rise_db} dB`);
   T.setLayer(null);
   conditionPanel.onSelect('ew:toggle');
-  check('...and stops it', !T.ewActive);
+  check('the next press is the barrage', T.ewLevel === 2 && T.analysisAt(b3.x, b3.z).ew.effective < 45, `effective ${T.analysisAt(b3.x, b3.z).ew.effective}`);
+  conditionPanel.onSelect('ew:toggle');
+  check('...and the third stops it', !T.ewActive);
 
   const h = harness();
   const { E, D } = h;
+
+  // Lost comms through the real frame loop: barrage at bay 03, hold, recover.
+  {
+    const st3 = A.factory.stations[2].standPoint;
+    h.goTo({ x: st3.x, z: st3.z });
+    h.tick(30);
+    A.contact.reset();
+    h.tick(30);
+    A.contact.arm(0, { position: { x: st3.x, z: st3.z } });
+    T.setJammer(2);
+    h.tick(60 * 4);
+    const early = A.contact.state;
+    h.tick(60 * 4);
+    const beacon = A.engine.scene.getObjectByName('last_contact_beacon');
+    check('under the barrage the loop confirms the loss after six seconds, not before', early === 'DEGRADED' && A.contact.state === 'AUTONOMOUS' && !!beacon?.visible, `${early} -> ${A.contact.state} · ${A.contact.action}`);
+    T.setJammer(0);
+    h.tick(60 * 5);
+    const still = A.contact.out;
+    h.tick(60 * 6);
+    check('...and contact comes back only after ten seconds of good link', still && !A.contact.out && !beacon.visible, A.contact.state);
+  }
 
   /* ---- 2. the ground under the feet -------------------------------------- */
   h.goTo({ x: sx, z: sz });
@@ -203,6 +227,9 @@ export async function run() {
   check('the bounding report says whether the range OP could see the operator', !!boundEv && typeof boundEv.d.op_visible === 'boolean' && boundEv.d.op_distance_m > 0, boundEv ? JSON.stringify(boundEv.d) : 'no bound event');
   const sunFrames = eps.flatMap((e) => e.frames).filter((f) => typeof f.env?.sun_alt_deg === 'number' && f.env.lux > 0 && f.env.optical);
   check('every field frame carries the sun and the light it makes', sunFrames.length === eps.reduce((n, e) => n + e.frames.length, 0), `${sunFrames.length} frames · ${eps[0]?.frames[0]?.env?.clock} alt ${eps[0]?.frames[0]?.env?.sun_alt_deg}°`);
+  const lcFrames = eps.flatMap((e) => e.frames).filter((f) => Array.isArray(f.lc) && f.lc.length === 3);
+  check('every field frame says whether its command could be delivered', lcFrames.length === eps.reduce((n, e) => n + e.frames.length, 0) && lcFrames.every((f) => f.lc[2] === 1), `${lcFrames.length} frames`);
+  check('every episode arms a lost-comms contingency at the start', eps.every((e) => e.events.some((v) => v.e === 'contingency_armed' && v.d.action)), eps[0]?.events.find((v) => v.e === 'contingency_armed')?.d.ko);
   const envFrames = eps.flatMap((e) => e.frames).filter((f) => f.env?.visibility_m);
   check('every field frame carries synchronized conditions', envFrames.length === eps.reduce((n, e) => n + e.frames.length, 0), `${envFrames.length} frames`);
   // A climb is slower than the flat: the same stick push covers less ground uphill.

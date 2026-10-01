@@ -393,6 +393,51 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('switching the drill is recorded both ways', events.length === 2 && events[0].active && !events[1].active && live.ewAt(b3.x, b3.z) === null);
 }
 
+/* ---- lost comms (the twin's lost-comms) ----------------------------------- */
+{
+  const L = await import('../src/world/LostComms.js');
+  const run = (m, from, to, link, at = { x: 0, z: 0 }) => {
+    const ev = [];
+    for (let t = from; t <= to; t += 500) ev.push(...m.step(t, { linkQuality: link, position: at }));
+    return ev;
+  };
+  const m = new L.ContactMonitor();
+  run(m, 0, 2000, 90, { x: 10, z: 20 });
+  const armed = m.arm(2000, { position: { x: 10, z: 20 } });
+  check('a contingency is armed while the robot can hear it', armed?.action === 'RETURN_TO_CONTACT' && m.state === 'IN_CONTACT');
+  check('one bad sweep does not send the robot autonomous', run(m, 2500, 6000, 20).length === 0 && m.state === 'DEGRADED');
+  run(m, 6500, 7000, 90, { x: 10, z: 20 });
+  const lost = run(m, 7500, 14000, 20);
+  check('six seconds of lost link does, and the armed plan runs', lost.length === 1 && lost[0].kind === 'AUTONOMOUS' && m.out && m.codes[1] === L.ACTIONS.indexOf('RETURN_TO_CONTACT') && m.lastContact.x === 10, lost[0]?.detail);
+  check('a brief recovery does not bring it back', run(m, 14500, 20000, 90).length === 0 && m.out);
+  const back = run(m, 20500, 26000, 90);
+  check('ten seconds of good link does', back.some((e) => e.kind === 'RESTORED') && !m.out, back.at(-1)?.detail);
+  const bare = new L.ContactMonitor();
+  const unc = run(bare, 0, 8000, 10);
+  check('out of contact with nothing armed is UNCOMMANDED', unc[0]?.kind === 'UNCOMMANDED' && bare.state === 'UNCOMMANDED' && bare.arm(9000) === null);
+  const long = new L.ContactMonitor();
+  run(long, 0, 1000, 90);
+  long.arm(1000, { position: { x: 0, z: 0 } });
+  run(long, 1500, 8000, 10);
+  const exp = run(long, 8500, 320000, 10);
+  check('a contingency running past five minutes degrades to HOLD', exp.some((e) => e.kind === 'EXPIRED') && long.action === 'HOLD');
+  check('a nearly finished route is finished first', L.planContingency({ routeRemainingM: 40, lastContactPosition: { x: 0, z: 0 } }).action === 'CONTINUE_THEN_HOLD');
+
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  const b3 = live.spec.stations[2];
+  live.setJammer(2);
+  const e = live.ewAt(b3.x, b3.z);
+  check('the barrage takes bay 03 below a usable link', live.ewLevel === 2 && e.effective < 45, `effective ${e.effective}, +${e.noiseRiseDb.toFixed(1)} dB`);
+  live.setJammer(1);
+  check('the training level does not', live.ewAt(b3.x, b3.z).effective >= 45);
+  live.setJammer(0);
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

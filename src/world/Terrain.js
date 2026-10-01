@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Heightfield, WalkMask } from './Heightfield.js';
 import { FieldAnalysis, PLATFORMS, LINK_KO } from './FieldAnalysis.js';
-import { DRILL_JAMMERS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
+import { DRILL_JAMMERS, EW_LEVELS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
 import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt } from './Sun.js';
 
 /**
@@ -433,13 +433,26 @@ export class TerrainSite {
     return this.ew.jammers.some((j) => j.active);
   }
 
-  /** Switch the EW drill on or off (recorded through `onEwChange`). */
+  /** The drill level: 0 off, 1 training, 2 barrage (`EW_LEVELS`). */
+  get ewLevel() {
+    return this.ew.level || 0;
+  }
+
+  /**
+   * Switch the EW drill (recorded through `onEwChange`). `true` is the
+   * training level; a number picks an `EW_LEVELS` entry.
+   */
   setJammer(active, { source = 'operator' } = {}) {
-    for (const j of this.ew.jammers) j.active = !!active;
+    const level = active === true ? 1 : active === false ? 0 : Math.max(0, Math.min(EW_LEVELS.length - 1, active | 0));
+    this.ew.level = level;
+    for (const j of this.ew.jammers) {
+      j.active = level > 0;
+      if (level > 0) j.erpDbm = EW_LEVELS[level].erpDbm;
+    }
     this._ewCache.clear();
     this._ew = null;
     if (this.layer?.id === 'ew' || this.layer?.id === 'comms') this._paintLayer();
-    this.onEwChange?.({ active: this.ewActive, jammers: this.ew.jammers.filter((j) => j.active).map(({ id, label, x, z, erpDbm }) => ({ id, label, x, z, erp_dbm: erpDbm })) }, { source });
+    this.onEwChange?.({ active: this.ewActive, level: EW_LEVELS[level].id, jammers: this.ew.jammers.filter((j) => j.active).map(({ id, label, x, z, erpDbm }) => ({ id, label, x, z, erp_dbm: erpDbm })) }, { source });
     return this.ewActive;
   }
 

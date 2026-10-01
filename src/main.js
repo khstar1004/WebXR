@@ -65,6 +65,7 @@ import { Panel3D } from './ui/xr/Panel3D.js';
 import { setHighContrast as paintHighContrast } from './ui/xr/ui2d.js';
 import { MultiCam } from './viz/MultiCam.js';
 import { SyntheticCapture } from './viz/SyntheticCapture.js';
+import { ContactMonitor, CONTACT_KO, ACTION_KO } from './world/LostComms.js';
 import { AnnotationStore } from './data/Annotations.js';
 import { TUNING, LAYOUT } from './config.js';
 
@@ -818,6 +819,54 @@ logger.sessionCard = () => buildSessionCard(cardContext());
 // ...and on the hillside, the ground under every frame.
 if (terrain) logger.terrainAt = (x, z) => terrain.terrainAt(x, z);
 if (terrain?.analysis) logger.fieldAt = (x, z) => terrain.fieldAt(x, z);
+
+/*
+ * Lost comms for the operator's robot (the twin's lost-comms.ts): fed the
+ * effective relay link at the head every frame on the field's own clock,
+ * armed when an episode starts, and recorded on every frame as whether the
+ * command could have been delivered at all.
+ */
+const contact = terrain?.analysis ? new ContactMonitor() : null;
+let contactClockMs = 0;
+let contactBeacon = null;
+const contactLink = () => {
+  const h = engine.headPosition(new THREE.Vector3());
+  const e = terrain.ewAt(h.x, h.z);
+  return { linkQuality: e ? e.effective : terrain.analysis.linkToRelay(h.x, h.z).quality, position: { x: h.x, z: h.z } };
+};
+function showContactBeacon(at) {
+  if (!contactBeacon) {
+    contactBeacon = new THREE.Group();
+    contactBeacon.name = 'last_contact_beacon';
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 4, 8), new THREE.MeshBasicMaterial({ color: 0x4cc3ff }));
+    pole.position.y = 2;
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), new THREE.MeshBasicMaterial({ color: 0x4cc3ff }));
+    lamp.position.y = 4.1;
+    contactBeacon.add(pole, lamp);
+    engine.scene.add(contactBeacon);
+  }
+  contactBeacon.visible = !!at;
+  if (at) contactBeacon.position.set(at.x, terrain.groundY(at.x, at.z), at.z);
+}
+if (contact) {
+  logger.contactAt = () => [...contact.codes, contact.out ? 0 : 1];
+}
+function updateContact(dt) {
+  if (!contact) return;
+  contactClockMs += dt * 1000;
+  for (const ev of contact.step(contactClockMs, contactLink())) {
+    logger.event('lost_comms', { ...ev, state: contact.state, action: contact.action });
+    if (ev.kind === 'RESTORED') {
+      hud.toast('교신 회복', 'info', `RESTORED · ${ev.detail}`);
+      showContactBeacon(null);
+    } else if (ev.kind === 'EXPIRED') {
+      hud.toast('자율 수행 만료 · 정지', 'warn', ev.detail);
+    } else {
+      hud.toast(`${CONTACT_KO[contact.state]} · ${ACTION_KO[contact.action]}`, 'warn', `LOST COMMS · ${ev.detail}`);
+      if (contact.action === 'RETURN_TO_CONTACT') showContactBeacon(contact.lastContact);
+    }
+  }
+}
 // `?layer=mob:UGV` (or comms, mob:QUADRUPED...) opens on an analysis overlay.
 if (terrain?.analysis) {
   const q = new URLSearchParams(location.search);
@@ -858,6 +907,12 @@ if (terrain) {
       logger.episode.mission = logger.episode.mission || missionOf(specOf(taskId)) || missionOf(taskId);
       logger.episode.site = siteId;
       logger.episode.weather = terrain?.weather?.id || 'indoor';
+      // Arm the robot's lost-comms contingency while it can still hear it.
+      if (contact) {
+        contact.step(contactClockMs, contactLink());
+        const armed = contact.arm(contactClockMs, { position: contactLink().position });
+        logger.event('contingency_armed', armed ? { action: armed.action, ko: ACTION_KO[armed.action], basis: armed.basis, link: armed.armedLink } : { action: null, reason: 'out_of_contact' });
+      }
       logger.episode.unit = session.unit;
     }
   };
@@ -1105,8 +1160,8 @@ conditionsPanel = new ConditionsPanel({
     terrain.setClock({ minute }, { source: 'operator' });
     return true;
   },
-  getEw: () => (terrain ? { active: terrain.ewActive } : null),
-  setEw: (on) => (terrain ? (terrain.setJammer(on), true) : false),
+  getEw: () => (terrain ? { active: terrain.ewActive, level: terrain.ewLevel } : null),
+  setEw: (level) => (terrain ? (terrain.setJammer(level), true) : false),
   getLayer: () => terrain?.layer?.id ?? null,
   setLayer: (id) => {
     if (!terrain?.analysis) return false;
@@ -2692,6 +2747,7 @@ engine.add((dt, t) => {
   stepCard.update(dt);
   multicam.update(dt);
   if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) synthetic.update(dt, logger);
+  updateContact(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
     ...logger.totals,
@@ -3278,7 +3334,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

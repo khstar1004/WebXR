@@ -40,6 +40,17 @@ export const CAUSE_KO = { NOMINAL: '정상', TERRAIN_MASK: '지형 차폐', JAMM
  */
 export const DRILL_JAMMERS = [{ id: 'EW-1', label: '훈련용 방해원', x: 480, z: 20, heightM: 1.2, erpDbm: -10, active: false }];
 
+/**
+ * Drill levels: the training source as above, and a barrage 20 dB stronger
+ * that takes most of the field below a usable link -- the case the
+ * lost-comms contingency exists for.
+ */
+export const EW_LEVELS = [
+  { id: 'off', ko: '꺼짐', erpDbm: null },
+  { id: 'training', ko: '훈련', erpDbm: -10 },
+  { id: 'barrage', ko: '집중 방해', erpDbm: 10 },
+];
+
 const sumDbm = (values) => 10 * Math.log10(values.reduce((t, d) => t + 10 ** (d / 10), 0));
 
 /** The noise floor a receiver `recvH` m up at (x, z) sees from every active emitter. */

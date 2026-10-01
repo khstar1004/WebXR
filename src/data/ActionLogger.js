@@ -48,6 +48,8 @@ export class ActionLogger {
     this.terrainAt = null;
     /** (x, z) -> [mobility code per platform..., relay link 0..100, GNSS fix, HDOP x10, sats] on a terrain site. */
     this.fieldAt = null;
+    /** () -> [contact state, contingency, commands delivered 0/1] (`LostComms.js`). */
+    this.contactAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -348,6 +350,8 @@ export class ActionLogger {
       const m = this.fieldAt(head[0], head[2]);
       if (m) frame.m = m;
     }
+    // Whether the robot could hear this frame's command at all.
+    if (this.contactAt) frame.lc = this.contactAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }

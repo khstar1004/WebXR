@@ -183,7 +183,8 @@ export class ConditionsPanel extends Panel3D {
     const ew = this.getEw?.();
     if (ew) {
       // The EW drill: a declared emitter, its noise through the real terrain.
-      d.btn('ew:toggle', x, y, w, 46, ew.active ? '전자전 훈련 중지 · 방해원 OFF' : '전자전 훈련 · 방해원 가동 (EW DRILL)', {
+      const lv = ['OFF', '훈련 −10 dBm', '집중 방해 +10 dBm'][ew.level || 0];
+      d.btn('ew:toggle', x, y, w, 46, `전자전 훈련 · ${lv} (EW DRILL)`, {
         kind: ew.active ? 'primary' : 'ghost', color: C.bad, size: 15,
       });
       y += 62;
@@ -227,7 +228,7 @@ export class ConditionsPanel extends Panel3D {
     if (m) return !!this.setPreset?.(m[1]);
     m = /^scenario:(\w+)$/.exec(id);
     if (m) return m[1] === 'ack' ? !!this.acknowledgeScenario?.() : !!this.selectScenario?.(m[1]);
-    if (id === 'ew:toggle') return !!this.setEw?.(!this.getEw?.()?.active);
+    if (id === 'ew:toggle') return !!this.setEw?.(((this.getEw?.()?.level || 0) + 1) % 3);
     m = /^clock:(\d+)$/.exec(id);
     if (m) return !!this.setClock?.(Number(m[1]));
     m = /^layer:([\w:]+)$/.exec(id);
