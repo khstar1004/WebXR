@@ -826,6 +826,16 @@ kind · clearance_m · ttc_s` — 위험 이상 구간은 학습에서 걸러내
 `tools/isaac/yangpyeong_frame.py`의 `to_console()`을 `isaac_bridge.py`의 `_read_pose`(ADAPT ME)에 넣으면 콘솔에
 TwinLink와 같은 위치로 찍힙니다(속도 명령은 ÷scale). 출처 고지는 `CREDITS.md`를 함께 복사합니다.
 
+**움직이는 객체도 함께**: `npm run actors:tracks`(`tools/actor-tracks.mjs`)를 실행하면 순찰 사족로봇·지원 차량·병력 3명을 헤드리스 필드에서 t = 0부터
+고정 틱(30 Hz)으로 돌려 120 s 궤적을 기록합니다. 기록에는 통행 우선권 양보·후진 이벤트와 종류별 절차 메시(GLB)가 함께 들어갑니다.
+이어서 `npm run export:isaac -- --actors dist/isaac/actors`를 실행하면 스테이지에 `/World/Actors`가 생깁니다.
+각 객체는 시간 샘플(10 Hz) 자세를 가진 **키네마틱 강체**이고 충돌 상자와 라벨(person · vehicle · quadruped_robot)이 붙어,
+Isaac에서 Play를 누르면 필드에서 움직인 그대로 움직입니다(걸음 동작은 빠지고 정지 자세만).
+같은 틱이면 같은 궤적이 나오고(두 번 기록해 비교), 스테이지의 위치·방위·피치가 기록과 일치하는지는 `npm run test:isaac-actors`로 확인합니다.
+기록상 이동 표본의 약 5 %는 몸 방향이 진행 방향과 14° 이상 어긋나는데, 비키기와 모퉁이에서 옆으로 미끄러지는 구간입니다. 필드의 동작 그대로입니다.
+이 과정에서 **지원 차량 경사 버그**를 고쳤습니다. 피치를 월드 x축으로 돌리고 있어서 동서로 달리면 차가 최대 5.8° 옆으로 기울었습니다(합성 프레임에도 그대로 찍힘).
+지금은 방위 → 차축 피치 순서로 돌고 기울기는 0°입니다.
+
 `npm run test:isaac`가 내보내기 결과를 확인합니다. `pxr`이 있는 Python이 있으면(`pip install usd-core`, 또는 `WEBXR_USD_PYTHON=<python>`)
 `dev/isaac_check.py`가 **OpenUSD로 직접 열어** 다음을 봅니다(없으면 이 부분은 건너뜀):
 - 합성 오류 0

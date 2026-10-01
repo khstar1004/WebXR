@@ -201,9 +201,49 @@ for p in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
                 if not path or not os.path.exists(path):
                     missing_tex.add(f.Get().path)
 check("every drawn prim carries a class label, both schemas agreeing", not unlabelled, unlabelled[:3] or classes)
-check("the labels are the synthetic-capture classes", set(classes) <= {"terrain", "road", "tree", "undergrowth", "rock", "structure", "range_target"}, sorted(classes))
+check("the labels are the synthetic-capture classes", set(classes) <= {"terrain", "road", "tree", "undergrowth", "rock", "structure", "range_target", "person", "vehicle", "quadruped_robot"}, sorted(classes))
 check("every mesh has a material", not unbound, unbound[:3])
 check("every texture a material names is on disk", not missing_tex, sorted(missing_tex)[:3])
+
+# ---- moving actors (only with --actors) ------------------------------------------
+if manifest.get("actors"):
+    rec = json.load(open(os.path.join(sys.argv[3], "tracks.json"), encoding="utf8"))
+    hz = rec["hz"]
+    check("the stage's clock covers the recorded run", stage.GetEndTimeCode() == manifest["actors"]["endTimeCode"] and stage.GetTimeCodesPerSecond() == hz, f"{stage.GetEndTimeCode()} @ {stage.GetTimeCodesPerSecond()} Hz")
+    pos_err, ground_err, head_bad, head_n, roll, kin, crab, crab_n = 0.0, 0.0, 0, 0, 0.0, True, 0, 0
+    for a in rec["actors"]:
+        prim = stage.GetPrimAtPath(f"/World/Actors/{a['id'].replace('-', '_')}")
+        kin &= bool(prim and UsdPhysics.RigidBodyAPI(prim).GetKinematicEnabledAttr().Get())
+        x = UsdGeom.Xformable(prim)
+        sm = a["samples"]
+        for i in range(0, len(sm), 7):
+            t, mx, mz, yaw, pitch, held = sm[i]
+            m = x.ComputeLocalToWorldTransform(t * hz)
+            p = m.ExtractTranslation()
+            pos_err = max(pos_err, abs(p[0] - (mx - cx)), abs(p[1] + (mz - cz)))
+            ground_err = max(ground_err, abs(p[2] - ground_at_stage(p[0], p[1])))
+            # The model faces its own -Y (three's +z); it must face where the track goes.
+            fwd = m.TransformDir(Gf.Vec3d(0, -1, 0))
+            right = m.TransformDir(Gf.Vec3d(1, 0, 0))
+            roll = max(roll, abs(right[2]))
+            # The recorded heading and pitch, exactly: forward is (sin yaw, -cos yaw) on the stage.
+            want = Gf.Vec3d(math.sin(yaw) * math.cos(pitch), -math.cos(yaw) * math.cos(pitch), -math.sin(pitch))
+            head_n += 1
+            if (fwd.GetNormalized() - want).GetLength() > 1e-3:
+                head_bad += 1
+            # How far off the direction of travel that heading is (sidesteps, corners): reported, not judged.
+            if 0 < i < len(sm) - 1 and not held:
+                dx, dy = sm[i + 1][1] - sm[i - 1][1], -(sm[i + 1][2] - sm[i - 1][2])
+                if math.hypot(dx, dy) > 0.15:
+                    crab_n += 1
+                    if abs(abs((fwd[0] * dx + fwd[1] * dy) / (math.hypot(fwd[0], fwd[1]) * math.hypot(dx, dy))) - 1) > 0.03:
+                        crab += 1
+    check("every actor is a kinematic body", kin)
+    check("each actor is where the field had it, on the stage's ground", pos_err < 0.002 and ground_err < 0.011, f"xy {pos_err * 100:.2f} cm, ground {ground_err * 100:.2f} cm")
+    check("each actor faces the field's recorded heading and pitch", head_n > 100 and head_bad == 0, f"{head_bad}/{head_n} off; heading >14° from travel in {crab}/{crab_n} moving samples (sidesteps, corners)")
+    check("pitch is about the body's own axle: nothing rolls", roll < 1e-4, f"max roll {math.degrees(math.asin(min(1, roll))):.3f}°")
+    v = next(a for a in rec["actors"] if a["kind"] == "vehicle")
+    check("the vehicle pitches with the grade", max(abs(s_[4]) for s_ in v["samples"]) > 0.01, f"max {math.degrees(max(abs(s_[4]) for s_ in v['samples'])):.1f}°")
 
 # ---- the sun -----------------------------------------------------------------
 sun = stage.GetPrimAtPath("/World/Lights/Sun")

@@ -35,6 +35,8 @@ const SUITES = [
         ['synth', [node, 'dev/page-smoke.mjs', 'dev/synth-smoke.js'], { SMOKE_QUERY: 'site=yangpyeong&real=0&veg=1', SMOKE_BUDGET_MS: '400000' }],
         // The bulk generator end to end, one condition and one view.
         ['batch', [node, 'dev/batch-smoke.mjs']],
+        // The moving actors recorded off the field onto the Isaac stage (twice: same ticks, same run).
+        ['actors', [node, 'dev/isaac-actors-smoke.mjs']],
       ]),
 ];
 

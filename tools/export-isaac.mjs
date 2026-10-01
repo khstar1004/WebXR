@@ -62,6 +62,8 @@ const OUT = resolve(ROOT, arg('--out', 'dist/isaac/yangpyeong'));
 const STEP = Math.max(1, Math.round(Number(arg('--step', 1))));
 const DATE = arg('--date', '2026-05-15');
 const TIME = arg('--time', '13:00');
+/** A recording from `npm run actors:tracks` (tracks.json + models/<kind>.glb), or none. */
+const ACTORS = arg('--actors', null) && resolve(ROOT, arg('--actors'));
 
 /** Same constants the runtime uses (`src/world/Terrain.js`). */
 const TRUNK_R = 0.26;
@@ -345,7 +347,14 @@ async function writePrototype(id, glbPath, cls) {
   ].join('\n');
   await writeFile(join(OUT, 'models', `${id}.usda`), usda);
   for (const { file, image } of texFiles) await sharp(Buffer.from(image)).png().toFile(join(OUT, file));
-  return { height, meshes: meshes.length, triangles: meshes.reduce((s, m) => s + m.idx.length / 3, 0), textures: texFiles.length, missing };
+  const all = meshes.flatMap((me) => me.pts);
+  const ext = [0, 1, 2].map((k) => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = k; i < all.length; i += 3) (lo = Math.min(lo, all[i])), (hi = Math.max(hi, all[i]));
+    return [lo, hi];
+  });
+  return { height, extent: ext, meshes: meshes.length, triangles: meshes.reduce((s, m) => s + m.idx.length / 3, 0), textures: texFiles.length, missing };
 }
 
 /* ---- the field ------------------------------------------------------------- */
@@ -580,6 +589,67 @@ for (const [id, items] of byModel) {
   );
 }
 
+// Moving actors: the recorded run, as time samples on kinematic bodies.
+const ACTOR_CLASS = { 16: 'person', 17: 'vehicle', 18: 'quadruped_robot' };
+const actorPrims = [];
+let actorRec = null;
+if (ACTORS) {
+  actorRec = JSON.parse(await readFile(join(ACTORS, 'tracks.json'), 'utf8'));
+  const kinds = {};
+  for (const a of actorRec.actors) {
+    if (kinds[a.kind]) continue;
+    const id = `actor_${a.kind}`;
+    kinds[a.kind] = { id, ...(await writePrototype(id, join(ACTORS, 'models', `${a.kind}.glb`), ACTOR_CLASS[a.cls] || 'structure')) };
+  }
+  const tc = (t) => Math.round(t * actorRec.hz * 1000) / 1000;
+  for (const a of actorRec.actors) {
+    const k = kinds[a.kind];
+    const cls = ACTOR_CLASS[a.cls] || 'structure';
+    const tr = [];
+    const ori = [];
+    for (const [t, x, z, yaw, pitch] of a.samples) {
+      tr.push(`${tc(t)}: ${vec(toStage(x, groundY(x, z), z))}`);
+      // Heading about stage Z, then pitch about the body's own axle (three's YXZ).
+      const [cz, sz, cx, sx] = [Math.cos(yaw / 2), Math.sin(yaw / 2), Math.cos(pitch / 2), Math.sin(pitch / 2)];
+      ori.push(`${tc(t)}: ${vec([cz * cx, cz * sx, sz * sx, sz * cx])}`);
+    }
+    const [[x0, x1], [y0, y1], [, z1]] = k.extent;
+    actorPrims.push(
+      [
+        `        def Xform "${ident(a.id)}" (`,
+        `            ${apiSchemas(['PhysicsRigidBodyAPI', ...semanticSchemas])}`,
+        `        )`,
+        `        {`,
+        `            bool physics:kinematicEnabled = 1`,
+        semanticAttrs(cls, '            '),
+        `            custom string webxr:actor = ${str(a.id)}`,
+        `            custom string webxr:kind = ${str(a.kind)}`,
+        `            double3 xformOp:translate.timeSamples = {${tr.join(', ')}}`,
+        `            quatf xformOp:orient.timeSamples = {${ori.join(', ')}}`,
+        `            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]`,
+        `            def Xform "Body" (`,
+        `                instanceable = true`,
+        `                references = @./models/${k.id}.usda@`,
+        `            )`,
+        `            {`,
+        `            }`,
+        `            def Cube "Collider" (`,
+        `                ${apiSchemas(['PhysicsCollisionAPI'])}`,
+        `            )`,
+        `            {`,
+        `                double size = 1`,
+        `                token visibility = "invisible"`,
+        `                double3 xformOp:translate = ${vec([(x0 + x1) / 2, (y0 + y1) / 2, z1 / 2])}`,
+        `                float3 xformOp:scale = ${vec([x1 - x0, y1 - y0, z1])}`,
+        `                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]`,
+        `            }`,
+        `        }`,
+      ].join('\n'),
+    );
+  }
+}
+const endTime = actorRec ? Math.round(actorRec.durationS * actorRec.hz) : 0;
+
 // Colliders: the walk mask's obstacles (`Terrain._buildMask`), invisible.
 const colliders = [];
 const disc = (name, x, z, r, h, why) => {
@@ -756,7 +826,9 @@ Z up, metres, X east, Y north, origin at the block centre. See customLayerData w
   '    metersPerUnit = 1',
   '    upAxis = "Z"',
   '    startTimeCode = 0',
-  '    endTimeCode = 0',
+  `    endTimeCode = ${endTime}`,
+  `    timeCodesPerSecond = ${actorRec ? actorRec.hz : 24}`,
+  `    framesPerSecond = ${actorRec ? 30 : 24}`,
   '    customLayerData = {',
   '        dictionary "webxr:twinFrame" = {',
   `            double originMapledX = ${f6(frame.originMapledX)}`,
@@ -814,6 +886,16 @@ Z up, metres, X east, Y north, origin at the block centre. See customLayerData w
   routes.join('\n'),
   '    }',
   '',
+  ...(actorPrims.length
+    ? [
+        '    def Xform "Actors"',
+        '    {',
+        `        custom string webxr:note = ${str(`The field's moving actors over ${actorRec.durationS} s from t = 0 (tools/actor-tracks.mjs), kinematic: press Play and they drive their recorded tracks. Rest pose only; the gait is not exported.`)}`,
+        actorPrims.join('\n'),
+        '    }',
+        '',
+      ]
+    : []),
   '    def Scope "Robots"',
   '    {',
   '        custom string webxr:note = "Put robots here (e.g. /World/Robots/QDOG_03) and pass that path to isaac_bridge.py --prim."',
@@ -857,11 +939,13 @@ const manifest = {
   rangeTargets: targets.length,
   routes: (meta.routes || []).map((r) => ({ id: r.id, points: r.points.length })),
   skippedModels: Object.fromEntries(skipped),
+  actors: actorRec ? { hz: actorRec.hz, durationS: actorRec.durationS, endTimeCode: endTime, ids: actorRec.actors.map((a) => a.id) } : null,
   sun: { date: DATE, time: TIME, altitudeDeg: sunAt.altitudeDeg, azimuthDeg: sunAt.azimuthDeg, towardSunEnu: sunAt.enu },
 };
 await writeFile(join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 2));
 console.log(
   `[export-isaac] ${OUT}\n  ground ${manifest.ground.terrain.faces + manifest.ground.road.faces} quads (${manifest.ground.road.faces} road), ` +
     `${byModel.size} prototypes, ${instanceCount} instances, ${colliders.length} colliders, ${targets.length} range props` +
+    (actorRec ? `, ${actorRec.actors.length} actors over ${actorRec.durationS} s` : '') +
     (skipped.size ? `\n  not exported (unshipped models): ${[...skipped].map(([k, v]) => `${k}×${v}`).join(', ')}` : ''),
 );

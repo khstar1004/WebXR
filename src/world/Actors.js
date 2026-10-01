@@ -122,6 +122,9 @@ function buildQuadruped() {
 
 function buildVehicle() {
   const g = new THREE.Group();
+  // Heading first, then pitch about the vehicle's own axle. In three's default
+  // XYZ order the pitch turns about world x, which rolls a vehicle driving east.
+  g.rotation.order = 'YXZ';
   const bed = mesh(new THREE.BoxGeometry(1.9, 0.9, 2.6), OLIVE, 'v_bed');
   bed.position.set(0, 1.05, -0.7);
   const cab = mesh(new THREE.BoxGeometry(1.9, 1.3, 1.5), OLIVE, 'v_cab');
