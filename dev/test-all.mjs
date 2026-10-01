@@ -17,6 +17,8 @@ const SUITES = [
   ['terrain', [node, 'dev/terrain-smoke.mjs']],
   ['lerobot', [node, 'dev/lerobot-smoke.mjs']],
   ['twin', [node, 'dev/twin-smoke.mjs']],
+  // The real console gateway (from the twin repo, skipped without it) fed by the field.
+  ['gateway', [node, 'dev/twin-gateway-e2e.mjs']],
   ['party', [node, 'dev/party-smoke.mjs']],
   ...(quick
     ? []
