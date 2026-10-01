@@ -438,6 +438,39 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   live.setJammer(0);
 }
 
+/* ---- frame budget: what runs per frame stays small ------------------------- */
+{
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  check('every mobility raster is built at load, not on the first frame', ['HUMANOID', 'QUADRUPED', 'UGV', 'TRACKED'].every((id) => live.analysis._maps.has(`${id}|dry`)));
+  live.setConditions('rain', { emit: false });
+  check('...and for the new surface at the moment the weather changes', live.analysis._maps.has('UGV|wet'));
+  live.setConditions('clear', { emit: false });
+  live._layerUniforms.uLayer = { value: null };
+  live._layerGroup = { visible: true, children: [] };
+  live.layer = { id: 'viewshed' };
+  const t0 = performance.now();
+  live._paintLayer();
+  const toggle = performance.now() - t0;
+  let slices = 0;
+  let worst = 0;
+  while (live._layerJob) {
+    const s0 = performance.now();
+    live._stepLayerJob(1.5);
+    worst = Math.max(worst, performance.now() - s0);
+    slices++;
+  }
+  const painted = live._layerCache.get('viewshed');
+  const whole = live.analysis.viewshedMap(2, 1.7);
+  const same = painted && whole.seen.every((v, i) => (painted.rgba[i * 4 + 3] > 0) === !!v);
+  check('a sightline layer toggles at once and fills in slices', toggle < 10 && slices > 10 && worst < 3, `toggle ${toggle.toFixed(1)} ms, ${slices} slices, worst ${worst.toFixed(2)} ms`);
+  check('...to exactly the raster the one-shot analysis gives', same);
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

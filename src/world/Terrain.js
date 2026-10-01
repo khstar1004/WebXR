@@ -347,6 +347,9 @@ export class TerrainSite {
     this._wetUniform.value = this.weather.wet;
     this._windStrength.value = 0.018 * (1 + 2.6 * this.weather.wind + 0.8 * this.weather.rainRate);
     this._applyConditionVisuals();
+    if (this.analysis && !this.analysis._maps.has(`HUMANOID|${this.mobilityKey}`)) {
+      for (const id of Object.keys(PLATFORMS)) this.analysis.mobilityMap(id, this.mobilityKey);
+    }
     if (this.layer?.platform && this._layerKey !== this.layer.id + '|' + this.mobilityKey) this._paintLayer();
     if (emit) this.onConditionsChange?.(conditionSnapshot(this.weather), { source, reason });
     return this.weather;
@@ -450,7 +453,7 @@ export class TerrainSite {
       if (level > 0) j.erpDbm = EW_LEVELS[level].erpDbm;
     }
     this._ewCache.clear();
-    this._ew = null;
+    this._layerCache?.delete('ew');
     if (this.layer?.id === 'ew' || this.layer?.id === 'comms') this._paintLayer();
     this.onEwChange?.({ active: this.ewActive, level: EW_LEVELS[level].id, jammers: this.ew.jammers.filter((j) => j.active).map(({ id, label, x, z, erpDbm }) => ({ id, label, x, z, erp_dbm: erpDbm })) }, { source });
     return this.ewActive;
@@ -553,6 +556,11 @@ export class TerrainSite {
    */
   _buildAnalysis() {
     this.analysis = new FieldAnalysis(this.field, this.meta, { surfaceAt: (x, z) => this.surfaceAt(x, z) });
+    // Every platform's raster now, on the loading screen: built lazily they
+    // landed on the first recorded frame as a single 13 ms (desktop) stall.
+    for (const id of Object.keys(PLATFORMS)) this.analysis.mobilityMap(id, this.mobilityKey);
+    this._layerCache = new Map();
+    this._layerJob = null;
     this.layer = null;
     this._layerUniforms = {
       uLayer: { value: null },
@@ -630,68 +638,117 @@ export class TerrainSite {
     return this.setLayer(ANALYSIS_LAYERS[(i + 1) % ANALYSIS_LAYERS.length]?.id ?? null);
   }
 
+  /**
+   * Paint the current layer. Mobility is a lookup into a raster built at load
+   * and is drawn at once. Comms, viewshed and EW solve a sightline per cell --
+   * 90-110 ms for the whole field on a desktop, several times that on a
+   * headset CPU -- so they fill a few rows a frame inside a time budget
+   * (`update`), sweeping in instead of freezing the view, and the finished
+   * raster is kept until what it depends on changes.
+   */
   _paintLayer() {
     const def = this.layer;
     const a = this.analysis;
     if (!def || !a) return;
-    let nx;
-    let nz;
-    let rgba;
+    this._layerJob = null;
     if (def.platform) {
       const map = a.mobilityMap(def.platform, this.mobilityKey);
-      ({ nx, nz } = map);
-      rgba = new Uint8Array(nx * nz * 4);
+      const rgba = new Uint8Array(map.nx * map.nz * 4);
       const names = ['GO', 'SLOW_GO', 'NO_GO'];
-      for (let i = 0; i < nx * nz; i++) {
-        const c = LAYER_RGB[names[map.cls[i]]];
-        rgba.set(c, i * 4);
+      for (let i = 0; i < map.nx * map.nz; i++) {
+        rgba.set(LAYER_RGB[names[map.cls[i]]], i * 4);
         // GO stays faint, so the eye goes to the ground that is not.
         rgba[i * 4 + 3] = map.cls[i] === 0 ? 28 : map.cls[i] === 1 ? 140 : 245;
       }
       this._layerKey = def.id + '|' + this.mobilityKey;
-    } else if (def.id === 'ew') {
+      this._setLayerTexture(rgba, map.nx, map.nz);
+      return;
+    }
+    this._layerKey = def.id;
+    const cached = this._layerCache.get(def.id);
+    if (cached) {
+      this._setLayerTexture(cached.rgba, cached.nx, cached.nz);
+      return;
+    }
+    const { cell, paint } = this._cellPainter(def.id);
+    const f = this.field;
+    const nx = Math.ceil(f.w / cell) + 1;
+    const nz = Math.ceil(f.d / cell) + 1;
+    const rgba = new Uint8Array(nx * nz * 4);
+    const tex = this._setLayerTexture(rgba, nx, nz);
+    this._layerJob = { id: def.id, cell, paint, nx, nz, rgba, tex, row: 0, col: 0 };
+  }
+
+  /** What one cell of a sightline layer is, as RGBA into `out` at `i`. */
+  _cellPainter(id) {
+    const a = this.analysis;
+    if (id === 'ew') {
       // Noise rise from the declared emitters: clear where it is quiet, amber
       // from the 3 dB threshold, red past 10. Empty while the drill is off.
-      const cell = 3;
-      const f = this.field;
-      nx = Math.ceil(f.w / cell) + 1;
-      nz = Math.ceil(f.d / cell) + 1;
-      rgba = new Uint8Array(nx * nz * 4);
-      if (this.ewActive) {
-        for (let r = 0; r < nz; r++) {
-          for (let c = 0; c < nx; c++) {
-            const n = noiseFloorAt(f, f.bounds.minX + c * cell, f.bounds.minZ + r * cell, this.ew.jammers).riseDb;
-            const i = r * nx + c;
-            if (n < 3) continue;
-            rgba.set(n >= 10 ? LAYER_RGB.NO_GO : LAYER_RGB.SLOW_GO, i * 4);
-            rgba[i * 4 + 3] = Math.min(230, 110 + n * 8);
-          }
-        }
-      }
-      this._layerKey = def.id;
-    } else if (def.id === 'viewshed') {
+      return {
+        cell: 3,
+        paint: (x, z, out, i) => {
+          if (!this.ewActive) return;
+          const n = noiseFloorAt(this.field, x, z, this.ew.jammers).riseDb;
+          if (n < 3) return;
+          out.set(n >= 10 ? LAYER_RGB.NO_GO : LAYER_RGB.SLOW_GO, i);
+          out[i + 3] = Math.min(230, 110 + n * 8);
+        },
+      };
+    }
+    if (id === 'viewshed') {
       // Where the range OP sees a standing head (1.7 m): terrain and, in leaf,
       // the wood between. Red is seen; the rest is dead ground.
-      const vs = this._viewshed || (this._viewshed = a.viewshedMap(2, 1.7));
-      ({ nx, nz } = vs);
-      rgba = new Uint8Array(nx * nz * 4);
-      for (let i = 0; i < nx * nz; i++) {
-        rgba.set(LAYER_RGB.NO_GO, i * 4);
-        rgba[i * 4 + 3] = vs.seen[i] ? 150 : 0;
-      }
-      this._layerKey = def.id;
-    } else {
-      const cov = this._coverage || (this._coverage = a.coverageMap(2));
-      ({ nx, nz } = cov);
-      rgba = new Uint8Array(nx * nz * 4);
-      for (let i = 0; i < nx * nz; i++) {
-        const q = cov.q[i];
-        const c = q >= 80 ? LAYER_RGB.GO : q >= 45 ? LAYER_RGB.SLOW_GO : LAYER_RGB.NO_GO;
-        rgba.set(c, i * 4);
-        rgba[i * 4 + 3] = q >= 80 ? 20 + (100 - q) * 4 : q >= 45 ? 150 : 220;
-      }
-      this._layerKey = def.id;
+      return {
+        cell: 2,
+        paint: (x, z, out, i) => {
+          if (!a.exposure(x, z, 1.7)?.visible) return;
+          out.set(LAYER_RGB.NO_GO, i);
+          out[i + 3] = 150;
+        },
+      };
     }
+    return {
+      cell: 2,
+      paint: (x, z, out, i) => {
+        const q = a.linkToRelay(x, z)?.quality ?? 0;
+        out.set(q >= 80 ? LAYER_RGB.GO : q >= 45 ? LAYER_RGB.SLOW_GO : LAYER_RGB.NO_GO, i);
+        out[i + 3] = q >= 80 ? 20 + (100 - q) * 4 : q >= 45 ? 150 : 220;
+      },
+    };
+  }
+
+  /** Advance the layer being painted by up to `budgetMs`; true when it is done. */
+  _stepLayerJob(budgetMs) {
+    const j = this._layerJob;
+    if (!j) return true;
+    const b = this.field.bounds;
+    const t0 = performance.now();
+    // Resumable mid-row and checked every few cells: a viewshed row is over a
+    // millisecond on its own, which is most of a headset's slice.
+    j.col ??= 0;
+    while (j.row < j.nz) {
+      const z = b.minZ + j.row * j.cell;
+      j.paint(b.minX + j.col * j.cell, z, j.rgba, (j.row * j.nx + j.col) * 4);
+      if (++j.col >= j.nx) {
+        j.col = 0;
+        j.row++;
+      }
+      if ((j.col & 7) === 0 && performance.now() - t0 >= budgetMs) break;
+    }
+    j.tex.needsUpdate = true;
+    if (j.row < j.nz) return false;
+    this._layerCache.set(j.id, { rgba: j.rgba, nx: j.nx, nz: j.nz });
+    this._layerJob = null;
+    return true;
+  }
+
+  /** Finish the layer now, for a caller that cannot wait for frames (tests, captures). */
+  finishLayer() {
+    while (!this._stepLayerJob(1e9));
+  }
+
+  _setLayerTexture(rgba, nx, nz) {
     const tex = new THREE.DataTexture(rgba, nx, nz, THREE.RGBAFormat);
     tex.magFilter = THREE.LinearFilter;
     tex.minFilter = THREE.LinearFilter;
@@ -699,6 +756,7 @@ export class TerrainSite {
     tex.needsUpdate = true;
     this._layerUniforms.uLayer.value?.dispose?.();
     this._layerUniforms.uLayer.value = tex;
+    return tex;
   }
 
   /** Named places from the twin's site works, and the patrol road, drawn once. */
@@ -1264,9 +1322,10 @@ export class TerrainSite {
    */
   _applySeason() {
     const s = this.season;
-    this.analysis?.setFoliage(s.leafOn);
-    this._coverage = null;
-    this._viewshed = null;
+    if (this.analysis?.setFoliage(s.leafOn)) {
+      this._layerCache?.delete('comms');
+      this._layerCache?.delete('viewshed');
+    }
     if (this.layer?.id === 'comms' || this.layer?.id === 'viewshed') this._paintLayer();
     const tint = [16, 8, 0].map((sh) => {
       const k = ((s.color >> sh) & 255) / Math.max(1, (FOLIAGE_REFERENCE >> sh) & 255);
@@ -1498,6 +1557,7 @@ export class TerrainSite {
       }
       p.needsUpdate = true;
     }
+    if (this._layerJob) this._stepLayerJob(this.engine?.mode === 'xr' ? 1.5 : 3);
     if (this._layerGroup?.visible) {
       // Place labels turn to the reader about the vertical, like a sign would.
       for (const o of this._layerGroup.children) {
