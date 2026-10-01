@@ -105,6 +105,30 @@ export async function run() {
     check('...and contact comes back only after ten seconds of good link', still && !A.contact.out && !beacon.visible, A.contact.state);
   }
 
+  // Proximity through the real loop: stand in the vehicle's path and wait.
+  {
+    const v = A.actors.actors.find((a) => a.kind === 'vehicle');
+    h.tick(1);
+    // A point the vehicle will pass in ~3 s, on its own line.
+    const ahead = { x: v.x + Math.sin(v.yaw) * 10, z: v.z + Math.cos(v.yaw) * 10 };
+    A.desktop.freeMove = true;
+    h.goTo(ahead);
+    const seen = [];
+    const off = A.logger.onEvent((name, d) => {
+      if (name === 'proximity') seen.push(d);
+    });
+    let worst = 0;
+    for (let i = 0; i < 60 * 4; i++) {
+      h.tick(1);
+      worst = Math.max(worst, A.proximity.level);
+    }
+    off?.();
+    A.desktop.freeMove = false;
+    const px = A.logger.proximityAt();
+    check('standing in the vehicle\'s path raises a danger with a time-to-collision', worst >= 3 && seen.some((e) => e.level >= 3 && e.actor === 'UTIL-V1'), `worst ${worst} · ${seen.map((e) => `${e.name}${e.ttc_s != null ? '@' + e.ttc_s + 's' : ''}`).join(' ')}`);
+    check('the frame record carries the proximity reading', Array.isArray(px) && px.length === 4, JSON.stringify(px));
+  }
+
   /* ---- 2. the ground under the feet -------------------------------------- */
   h.goTo({ x: sx, z: sz });
   check('the rig stands on the ground at the spawn', near(E.rig.position.y, T.groundY(sx, sz), 0.01), `${E.rig.position.y.toFixed(2)} vs ${T.groundY(sx, sz).toFixed(2)}`);

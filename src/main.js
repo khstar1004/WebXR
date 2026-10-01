@@ -66,7 +66,8 @@ import { setHighContrast as paintHighContrast } from './ui/xr/ui2d.js';
 import { MultiCam } from './viz/MultiCam.js';
 import { SyntheticCapture } from './viz/SyntheticCapture.js';
 import { ContactMonitor, CONTACT_KO, ACTION_KO } from './world/LostComms.js';
-import { ActorSystem } from './world/Actors.js';
+import { ActorSystem, ACTOR_KINDS } from './world/Actors.js';
+import { ProximityMonitor, LEVEL_KO } from './world/Proximity.js';
 import { AnnotationStore } from './data/Annotations.js';
 import { TUNING, LAYOUT } from './config.js';
 
@@ -834,6 +835,23 @@ const actors = terrain?.analysis && new URLSearchParams(location.search).get('ac
 if (actors) {
   engine.scene.add(actors.root);
   logger.actorsAt = () => actors.snapshot();
+}
+// How close the operator's robot came to every moving actor, and how soon
+// it would have touched one (`Proximity.js`): recorded per frame, rising
+// levels as events and on the HUD.
+const proximity = actors ? new ProximityMonitor() : null;
+let proximityClock = 0;
+if (proximity) logger.proximityAt = () => proximity.codes((k) => ACTOR_KINDS[k]?.code ?? -1);
+function updateProximity(dt) {
+  if (!proximity) return;
+  proximityClock += dt;
+  const h = engine.headPosition(new THREE.Vector3());
+  for (const ev of proximity.step(proximityClock, { x: h.x, z: h.z }, actors.actors)) {
+    logger.event('proximity', ev);
+    if (ev.kind === 'RISE' && ev.level >= 2) {
+      hud.toast(`근접 ${LEVEL_KO[ev.level]} · ${ACTOR_KINDS[ev.actor_kind]?.ko ?? ev.actor}`, ev.level >= 3 ? 'warn' : 'info', `${ev.name} · ${ev.clearance_m} M${ev.ttc_s != null ? ` · TTC ${ev.ttc_s} S` : ''}`);
+    }
+  }
 }
 let contactClockMs = 0;
 let contactBeacon = null;
@@ -2759,6 +2777,7 @@ engine.add((dt, t) => {
   if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) synthetic.update(dt, logger);
   updateContact(dt);
   actors?.update(dt);
+  updateProximity(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
     ...logger.totals,
@@ -3345,7 +3364,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

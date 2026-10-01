@@ -570,6 +570,39 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   void start;
 }
 
+/* ---- proximity to moving actors -------------------------------------------- */
+{
+  const P = await import('../src/world/Proximity.js');
+  // Head-on: 20 m apart closing at 5 m/s, discs 2.75 m -> touch at (20 - 2.75) / 5.
+  const ttc = P.timeToCollision(20, 0, -5, 0, 2.75);
+  check('head-on time-to-collision is the gap over the closing speed', Math.abs(ttc - 3.45) < 1e-6, ttc.toFixed(3));
+  check('moving apart or side by side is no collision', P.timeToCollision(20, 0, 5, 0, 2.75) === null && P.timeToCollision(0, 10, 3, 0, 2.75) === null);
+  check('already touching is TTC 0', P.timeToCollision(1, 0, 0, 0, 2) === 0);
+  check('a vehicle 4 m off is a warning, a person 4 m off is clear', P.assess('vehicle', [4 + 2.75, 0], [0, 0]).level === 2 && P.assess('person', [4 + 0.7, 0], [0, 0]).level === 0);
+  check('a fast closing vehicle is danger well before it is near', P.assess('vehicle', [14, 0], [-10, 0]).level === 3);
+  const m = new P.ProximityMonitor({ holdS: 0.4 });
+  const at = (t, x) => m.step(t, { x: 0, z: 0 }, [{ id: 'V', kind: 'vehicle', x, z: 0 }]);
+  const evs = [];
+  for (let t = 0, x = 40; t <= 12; t += 0.1, x -= 3.5 * 0.1) evs.push(...at(t, Math.max(x, 4)));
+  const rises = evs.filter((e) => e.kind === 'RISE').map((e) => e.name);
+  check('a vehicle closing on the operator raises caution, warning, danger in turn', rises.join(',') === 'CAUTION,WARNING,DANGER' && m.peak === 3, rises.join(','));
+  for (let t = 12.1, x = 4; t <= 20; t += 0.1, x += 3.5 * 0.1) evs.push(...at(t, x));
+  check('...and reports clearing when it drives away', evs.some((e) => e.kind === 'CLEARED'));
+  const one = new P.ProximityMonitor({ holdS: 0.4 });
+  one.step(0, { x: 0, z: 0 }, [{ id: 'p', kind: 'person', x: 1.6, z: 0 }]);
+  const blip = one.step(0.05, { x: 0, z: 0 }, [{ id: 'p', kind: 'person', x: 1.6, z: 0 }]);
+  check('a single sample at a warning boundary does not raise an event', blip.length === 0);
+  const nm = new P.ProximityMonitor({ holdS: 0.4 });
+  nm.step(0, { x: 0, z: 0 }, [{ id: 'v', kind: 'vehicle', x: 30, z: 0 }]);
+  const flash = nm.step(0.05, { x: 0, z: 0 }, [{ id: 'v', kind: 'vehicle', x: 4.5, z: 0 }]);
+  check('...but a near miss is reported the moment it happens', flash.some((e) => e.name === 'DANGER'));
+  const enc = new P.ProximityMonitor({ holdS: 0.4 });
+  const seq = [];
+  // A pass that flickers DANGER / WARNING / DANGER, then leaves.
+  [30, 4.5, 6, 4.5, 6, 4.5, 30, 30].forEach((x, k) => seq.push(...enc.step(k * 0.5, { x: 0, z: 0 }, [{ id: 'v', kind: 'vehicle', x, z: 0 }])));
+  check('a flickering pass is one danger and one clearing', seq.filter((e) => e.name === 'DANGER').length === 1 && seq.filter((e) => e.kind === 'CLEARED').length === 1, seq.map((e) => e.kind === 'CLEARED' ? 'CLEARED' : e.name).join(','));
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

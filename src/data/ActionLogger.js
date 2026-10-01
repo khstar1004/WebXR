@@ -52,6 +52,8 @@ export class ActionLogger {
     this.contactAt = null;
     /** () -> [[kind code, x, z, yaw], ...] for every moving actor on the field (`Actors.js`). */
     this.actorsAt = null;
+    /** () -> [level, nearest kind, clearance cm, TTC x10] (`Proximity.js`). */
+    this.proximityAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -356,6 +358,7 @@ export class ActionLogger {
     if (this.contactAt) frame.lc = this.contactAt();
     // Where everything else that moves was, so a frame's scene can be rebuilt.
     if (this.actorsAt) frame.ac = this.actorsAt();
+    if (this.proximityAt) frame.px = this.proximityAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }
