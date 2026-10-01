@@ -364,6 +364,9 @@ export class SyntheticCapture {
     src.getWorldQuaternion(cam.quaternion);
     cam.updateMatrixWorld(true);
     cam.updateProjectionMatrix();
+    // The wood as seen from this camera, not from wherever the last LOD tick
+    // put the head: after a jump the instances could still be 150 m behind.
+    const regrown = this.terrain?.refreshVegetation?.(cam.position);
 
     const xrWas = r.xr.enabled;
     r.xr.enabled = false;
@@ -388,6 +391,14 @@ export class SyntheticCapture {
     const ui = this.hide.filter((o) => o?.visible);
     for (const o of ui) o.visible = false;
     r.setRenderTarget(hdrRT);
+    // Instances that were just given to the near/far sets are left out of
+    // the first draw that uses their new buffers (seen under SwiftShader:
+    // the first capture after a jump had the tree and the rock in its labels
+    // and not in its RGB; the second had both). One discarded draw first.
+    if (regrown) {
+      r.clear();
+      r.render(scene, cam);
+    }
     r.clear();
     r.render(scene, cam);
     this._out ||= new OutputPass();

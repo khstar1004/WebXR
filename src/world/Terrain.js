@@ -1650,12 +1650,22 @@ export class TerrainSite {
     this.windTime.value += dt;
     this.elapsed += dt;
     this._lodT += dt;
-    if (this._lodT > 0.4 || this._lodForce) {
-      this._lodT = 0;
-      this._lodForce = false;
-      const R = this._quality === 0 ? 30 : this._quality === 1 ? 22 : 14;
-      for (const inst of this._instancers) inst.refresh(head, R);
-    }
+    if (this._lodT > 0.4 || this._lodForce) this.refreshVegetation(head);
+  }
+
+  /**
+   * Draw the wood around `at` now rather than at the next 0.4 s LOD tick.
+   * A camera that jumps -- a synthetic capture at a far viewpoint, a
+   * teleport -- would otherwise render the instances chosen for where the
+   * head was, which past the far cull is nothing at all.
+   */
+  refreshVegetation(at) {
+    this._lodT = 0;
+    this._lodForce = false;
+    const R = this._quality === 0 ? 30 : this._quality === 1 ? 22 : 14;
+    let changed = false;
+    for (const inst of this._instancers) changed = inst.refresh(at, R) || changed;
+    return changed;
   }
 
   /**
@@ -1883,8 +1893,14 @@ class Instancer {
       if (!this.far || (this.quality < 2 && d2 < r2)) near.push(i);
       else far.push(i);
     }
+    // Whether the drawn set changed: a capture right after one has to warm
+    // the new instance buffers up first (see SyntheticCapture.capture).
+    const key = `${near.length}:${near[0]}:${near.at(-1)}|${far.length}:${far[0]}:${far.at(-1)}`;
+    const changed = key !== this._drawnKey;
+    this._drawnKey = key;
     this._write(this.near, near);
     if (this.far) this._write(this.far, far);
+    return changed;
   }
 }
 

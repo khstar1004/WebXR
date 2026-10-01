@@ -224,6 +224,30 @@ export async function run() {
   check('a sample carries an LWIR channel with the sky colder than the ground', !!n0.thermal_ck_u16_b64 && !!n0.thermal_preview_png && thC.length === 160 * 100 && th.mean_c_by_class.void < th.mean_c_by_class.terrain, JSON.stringify(th.mean_c_by_class));
   const near = [...S.last.depth].filter((v) => v && v < 1000).length;
   check('the noisy depth keeps only what a stereo sensor returns', n0.meta.depth_noisy.valid_px > 0 && n0.meta.depth_noisy.valid_px <= near && !!n0.depth_noisy_cm_u16_b64, `${n0.meta.depth_noisy.valid_px} of ${near} in-range px`);
+  // A long jump, then two captures in a row: the first must already draw the
+  // wood around the new spot (it once had it in the labels and not the RGB).
+  {
+    const px = async (s) => {
+      const img = await createImageBitmap(await (await fetch(s.rgb_png)).blob());
+      const c = new OffscreenCanvas(img.width, img.height).getContext('2d');
+      c.drawImage(img, 0, 0);
+      return c.getImageData(0, 0, img.width, img.height).data;
+    };
+    A.desktop.teleport(558, -41.25, 560, -30);
+    await sleep(150);
+    S.capture({ width: 80, height: 50 });
+    // The batch's rnd008 view: a broadleaf 2 m ahead and a rock at 4 m.
+    A.desktop.teleport(395.022, -73.909, 393.62, -64.26);
+    A.desktop.pitch = -0.22;
+    await sleep(120);
+    const a = S.capture({ width: 160, height: 100 });
+    const b = S.capture({ width: 160, height: 100 });
+    const [pa, pb] = await Promise.all([px(a), px(b)]);
+    let diff = 0;
+    for (let i = 0; i < pa.length; i += 4) diff += Math.abs(pa[i] - pb[i]) + Math.abs(pa[i + 1] - pb[i + 1]) + Math.abs(pa[i + 2] - pb[i + 2]);
+    const mean = diff / (pa.length / 4) / 3;
+    check('right after a jump the RGB already has the wood the labels have', a.meta.semantic.histogram.tree > 1000 && a.meta.semantic.histogram.rock > 500 && mean < 2, `tree ${a.meta.semantic.histogram.tree} px, rock ${a.meta.semantic.histogram.rock} px, first vs second capture ${mean.toFixed(2)}/255`);
+  }
   check('still no shader errors', errors.length === 0, errors[0] || '');
 
   console.error = origErr;
