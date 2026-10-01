@@ -32,6 +32,39 @@ for (const k of [0, 1]) {
 const rec = JSON.parse(runs[0].text);
 check('the same ticks give the same run, right-of-way included -- and the same viewpoints', runs[0].text === runs[1].text && runs[0].views === runs[1].views, `${rec.actors.length} actors, ${rec.deconflict.length} right-of-way events`);
 
+// Bodies face where they go: heading against the direction of travel (from
+// the samples either side), while giving way (YIELD to RESUME + 3 s) and
+// otherwise. Backing up straight is facing the way of travel too.
+{
+  const windows = {};
+  const open = {};
+  for (const e of rec.deconflict) {
+    if (e.kind === 'YIELD') open[e.actor] = e.t;
+    if (e.kind === 'RESUME' && open[e.actor] != null) ((windows[e.actor] ||= []).push([open[e.actor], e.t + 3]), delete open[e.actor]);
+  }
+  for (const [k, v] of Object.entries(open)) (windows[k] ||= []).push([v, Infinity]);
+  const tally = { yield: [0, 0], other: [0, 0] };
+  for (const a of rec.actors) {
+    const s = a.samples;
+    for (let i = 1; i < s.length - 1; i++) {
+      const dx = s[i + 1][1] - s[i - 1][1];
+      const dz = s[i + 1][2] - s[i - 1][2];
+      if (Math.hypot(dx, dz) < 0.15) continue;
+      let d = Math.abs(((((Math.atan2(dx, dz) - s[i][3]) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+      d = Math.min(d, Math.PI - d);
+      const t = (windows[a.id] || []).some(([p, q]) => s[i][0] >= p && s[i][0] <= q) ? tally.yield : tally.other;
+      t[1]++;
+      if (d > 0.24) t[0]++;
+    }
+  }
+  const pct = ([b, n]) => (n ? (100 * b) / n : 0);
+  const bad = rec.actors.flatMap((a) => a.samples.filter((s) => !s.every(Number.isFinite)).map((s) => `${a.id}@${s[0]}`));
+  check('every recorded pose is finite', !bad.length, bad.slice(0, 3).join(' '));
+  // Before bodies turned to where they went: 54 % while giving way, 3.0 % otherwise.
+  check('giving way, a body turns to where it steps instead of sliding sideways', tally.yield[1] > 50 && pct(tally.yield) < 30, `${pct(tally.yield).toFixed(0)} % of ${tally.yield[1]} moving samples >14° off`);
+  check('...and on its way it faces along its path as before', pct(tally.other) < 4, `${pct(tally.other).toFixed(1)} % of ${tally.other[1]}`);
+}
+
 const stage = path.join(root, 'stage');
 const ex = spawnSync(process.execPath, ['tools/export-isaac.mjs', '--out', stage, '--step', '4', '--actors', runs[0].out], { encoding: 'utf8' });
 check('the stage is written with the actors', ex.status === 0 && /5 actors|\d+ actors over/.test(ex.stdout), (ex.stdout || ex.stderr).trim().split('\n').at(-1));

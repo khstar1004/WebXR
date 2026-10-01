@@ -27,10 +27,13 @@ import { closestApproach, requiredSeparationM, ACTOR_SEPARATION } from './Deconf
  */
 
 export const ACTOR_KINDS = {
-  quadruped: { code: 0, ko: '순찰 사족로봇', cls: 18, speed: 1.2 },
-  vehicle: { code: 1, ko: '지원 차량', cls: 17, speed: 3.5 },
-  person: { code: 2, ko: '병력', cls: 16, speed: 1.3 },
+  // turnRate: rad/s the body turns at to face where it is going.
+  quadruped: { code: 0, ko: '순찰 사족로봇', cls: 18, speed: 1.2, turnRate: 6 },
+  vehicle: { code: 1, ko: '지원 차량', cls: 17, speed: 3.5, turnRate: 2.5 },
+  person: { code: 2, ko: '병력', cls: 16, speed: 1.3, turnRate: 8 },
 };
+/** Stepping aside past this change of heading turns the body at its rate rather than at once. */
+const SNAP_RAD = (46 * Math.PI) / 180;
 
 const OLIVE = 0x4b5320;
 /** How fast an actor steps sideways, m/s; the planner predicts with the same rate. */
@@ -215,7 +218,7 @@ export class ActorSystem {
     obj.userData.actorClass = K.cls;
     obj.userData.actorId = id;
     this.root.add(obj);
-    this.actors.push({ id, kind, K, obj, track, start, offset, s: start, lat: 0, latTarget: 0, holding: false, heldSince: 0, x: 0, z: 0, yaw: 0 });
+    this.actors.push({ id, kind, K, obj, track, start, offset, s: start, lat: 0, latTarget: 0, holding: false, heldSince: 0, x: 0, z: 0, yaw: track.at(start).yaw, walked: start, turning: false });
   }
 
   /** Where an actor is at track distance `s` with a lateral offset `lat` (+ right). */
@@ -363,20 +366,47 @@ export class ActorSystem {
       }
     }
     for (const a of this.actors) {
-      if (!a.holding) a.s += (a.reverse ? -REVERSE_FRACTION : 1) * a.K.speed * dt;
-      // Step aside and back at a walking pace, not instantly.
+      // Where the body is going this tick: along the track (back along it
+      // when backing up) plus the side-step, which goes at a walking pace.
+      const along = a.holding ? 0 : (a.reverse ? -REVERSE_FRACTION : 1) * a.K.speed;
       const dl = a.latTarget - a.lat;
-      a.lat += Math.sign(dl) * Math.min(Math.abs(dl), LATERAL_RATE_MPS * dt);
-      const s = a.s;
-      const p = this._pose(a, s);
+      const side = Math.sign(dl) * Math.min(Math.abs(dl), LATERAL_RATE_MPS * dt);
+      // Where the body goes is unchanged by any of the heading below: the
+      // planner predicts positions, and free-running actors stay a function
+      // of field time.
+      a.s += along * dt;
+      a.lat += side;
+      a.walked += Math.abs(along * dt) + Math.abs(side);
+      const p = this._pose(a, a.s);
       const { x, z } = p;
+      // The body faces the track's way, as it always did -- except while it
+      // steps aside or back, when it faces where it actually goes (track
+      // direction plus the side-step; facing forward while backing up)
+      // instead of sliding sideways. Those turns, and the turn back once the
+      // step is done, go at the body's rate; ordinary bends are taken as they
+      // come. Heading from the track, not from the offset point's displacement:
+      // the vehicle's lane, 2.2 m off a polyline, swings at every sharp vertex.
+      let want = p.yaw;
+      if (side !== 0 && dt > 0) {
+        const tp = a.track.at(a.s);
+        const vx = Math.sin(tp.yaw) * along + (tp.rightX * side) / dt;
+        const vz = Math.cos(tp.yaw) * along + (tp.rightZ * side) / dt;
+        want = Math.atan2(vx, vz) + (a.reverse && along ? Math.PI : 0);
+      }
+      const err = Math.atan2(Math.sin(want - a.yaw), Math.cos(want - a.yaw));
+      if (side !== 0 && Math.abs(err) > SNAP_RAD) a.turning = true;
+      if (a.turning) {
+        a.yaw += Math.sign(err) * Math.min(Math.abs(err), a.K.turnRate * dt);
+        if (side === 0 && Math.abs(err) <= a.K.turnRate * dt) a.turning = false;
+      } else a.yaw = want;
+      const s = a.walked;
       const y = T.groundY(x, z);
       a.obj.position.set(x, y, z);
-      a.obj.rotation.set(0, p.yaw, 0);
+      a.obj.rotation.set(0, a.yaw, 0);
       if (a.kind === 'vehicle') {
         // Pitch with the grade under the wheelbase.
-        const fx = Math.sin(p.yaw) * 1.3;
-        const fz = Math.cos(p.yaw) * 1.3;
+        const fx = Math.sin(a.yaw) * 1.3;
+        const fz = Math.cos(a.yaw) * 1.3;
         a.obj.rotation.x = -Math.atan2(T.groundY(x + fx, z + fz) - T.groundY(x - fx, z - fz), 2.6);
         for (const w of a.obj.userData.wheels) w.rotation.x = s / 0.42;
       } else if (a.kind === 'quadruped') {
@@ -388,7 +418,6 @@ export class ActorSystem {
       }
       a.x = x;
       a.z = z;
-      a.yaw = p.yaw;
     }
     const ev = this.events;
     this.events = [];
