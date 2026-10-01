@@ -148,6 +148,33 @@ export async function run() {
     check('f07 seats its flags even under the thick-gloves zone shrink', fails === 0, `${fails}/4 failed`);
   }
 
+  // The presentation tour, fast-forwarded: every scene, its effects, and the
+  // field put back as it was.
+  {
+    const before = { preset: T.weather.preset, date: T.clock.date, minute: T.clock.minute, layer: T.layer?.id ?? null, ew: T.ewLevel };
+    const scenes = [];
+    const off = A.logger.onEvent((name, d) => {
+      if (name === 'demo_scene') scenes.push(d.id);
+    });
+    A.demo.start();
+    let sawOut = false;
+    let sawNear = 0;
+    let sawSnow = false;
+    for (let i = 0; i < 480 && A.demo.active; i++) {
+      h.tick(1, 0.2);
+      if (A.contact.out) sawOut = true;
+      sawNear = Math.max(sawNear, A.proximity.level);
+      if (T.weather.snowCover >= 0.35) sawSnow = true;
+    }
+    void off;
+    const after = { preset: T.weather.preset, date: T.clock.date, minute: T.clock.minute, layer: T.layer?.id ?? null, ew: T.ewLevel };
+    check('the demo tour plays every scene in order', !A.demo.active && A.demo.visited.length === 8 && scenes.join(',') === A.demo.visited.join(','), A.demo.visited.join(' > '));
+    check('...its scenes do what they say: snow lies, the barrage cuts contact, the vehicle comes close', sawSnow && sawOut && sawNear >= 2, `snow ${sawSnow} · lost comms ${sawOut} · proximity level ${sawNear}`);
+    check('...and the field is put back as it was', JSON.stringify(before) === JSON.stringify(after), JSON.stringify(after));
+    // Let contact recover before the next checks.
+    h.tick(60 * 12);
+  }
+
   /* ---- 2. the ground under the feet -------------------------------------- */
   h.goTo({ x: sx, z: sz });
   check('the rig stands on the ground at the spawn', near(E.rig.position.y, T.groundY(sx, sz), 0.01), `${E.rig.position.y.toFixed(2)} vs ${T.groundY(sx, sz).toFixed(2)}`);
