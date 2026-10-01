@@ -189,6 +189,16 @@ export async function run() {
   const lines = S.exportJSONL().split('\n').map((l) => JSON.parse(l));
   check('the set exports as JSONL: a header, then one sample a line', lines[0].t === 'synthetic_set' && lines.length === auto.length + 1 && lines.slice(1).every((l) => l.t === 'synthetic' && l.class_u8_b64), `${lines.length} lines`);
   S.buffer.length = 0;
+  // More rigs, and the sensor-noised depth beside the clean one.
+  const uav = S.capture({ width: 160, height: 100, rig: 'uav' });
+  const up = uav.meta.camera.position;
+  check('the UAV rig looks straight down from 25 m', Math.abs(up[1] - T.groundY(up[0], up[2]) - 25) < 0.05 && uav.meta.semantic.histogram.void < 160 * 100 * 0.05, `${(up[1] - T.groundY(up[0], up[2])).toFixed(2)} m · void ${uav.meta.semantic.histogram.void} px`);
+  check('from the air the ground and the wood fill the frame', uav.meta.semantic.histogram.terrain + uav.meta.semantic.histogram.road + uav.meta.semantic.histogram.tree > 160 * 100 * 0.6);
+  const wrist = S.capture({ width: 160, height: 100, rig: 'wrist_right' });
+  check('a wrist rig gives a view or declines without one', wrist === null || wrist.meta.depth.valid_px > 0, wrist ? 'view' : 'no tracked hand');
+  const n0 = S.capture({ width: 160, height: 100 });
+  const near = [...S.last.depth].filter((v) => v && v < 1000).length;
+  check('the noisy depth keeps only what a stereo sensor returns', n0.meta.depth_noisy.valid_px > 0 && n0.meta.depth_noisy.valid_px <= near && !!n0.depth_noisy_cm_u16_b64, `${n0.meta.depth_noisy.valid_px} of ${near} in-range px`);
   check('still no shader errors', errors.length === 0, errors[0] || '');
 
   console.error = origErr;

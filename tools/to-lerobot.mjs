@@ -12,7 +12,7 @@
  * and "PyTorch compatible" next to a file that was neither, which is a claim
  * the repository should either back or stop making.
  *
- *   node tools/to-lerobot.mjs session.jsonl [outdir]
+ *   node tools/to-lerobot.mjs session.jsonl [outdir] [--synthetic set.jsonl]
  *
  * Output follows the LeRobot v3 layout:
  *
@@ -42,12 +42,37 @@
  * skipped with a note rather than padded with zeros -- a zero-filled action
  * column is indistinguishable from a robot holding still, and would quietly
  * teach exactly that.
+ *
+ * ## The field site
+ *
+ * A 양평 session carries the ground under every frame (`g`), the twin's
+ * reading of it (`m`: mobility per platform, relay link, GNSS) and the
+ * conditions (`env`). They become `observation.terrain`, `observation.field`
+ * and `observation.env` columns -- the context a locomotion or perception
+ * policy is conditioned on. A channel an older recording lacks is left blank,
+ * never zero, for the reason above.
+ *
+ * ## Synthetic perception
+ *
+ * `--synthetic yp-synthetic-*.jsonl` (the set the app saves next to the
+ * session) unpacks each sample beside the episode it was captured in:
+ *
+ *   synthetic/chunk-000/episode_000000/sample_000_rgb.png
+ *   ..._depth_cm.npy  ..._depth_noisy_cm.npy  ..._class.npy  ..._instance.npy
+ *   meta/synthetic.jsonl   one row per sample: episode, nearest frame, rig,
+ *                          intrinsics, pose, class histogram, files
+ *   meta/synthetic_classes.json
+ *
+ * `.npy` because numpy reads it with no dependency at either end.
  */
 
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-const [src, outArg] = process.argv.slice(2).filter((a) => !a.startsWith('-'));
+const argv = process.argv.slice(2);
+const synthAt = argv.indexOf('--synthetic');
+const SYNTH = synthAt >= 0 ? argv[synthAt + 1] : null;
+const [src, outArg] = argv.filter((a, i) => !a.startsWith('-') && !(synthAt >= 0 && i === synthAt + 1));
 if (!src) {
   console.error('usage: node tools/to-lerobot.mjs <session.jsonl> [outdir]');
   process.exit(1);
@@ -197,9 +222,36 @@ for (let hi = 0; hi < MAX_HANDS; hi++) {
   }
 }
 
+// The field site's context, when any episode has it.
+const FIELD = withRobot.some((e) => e.frames.some((f) => f.g));
+const MOB = ['humanoid', 'quadruped', 'ugv', 'tracked'];
+const ENV_KEYS = ['visibility_m', 'fog', 'rain', 'dust', 'wind', 'wet', 'light', 'sun_alt_deg', 'sun_az_deg', 'lux', 'leaf_on', 'temperature_c'];
+if (FIELD) {
+  header.push('observation.terrain.elevation_m', 'observation.terrain.slope_deg', 'observation.terrain.surface');
+  header.push(...MOB.map((m) => `observation.field.mobility_${m}`), 'observation.field.relay_link', 'observation.field.gnss_fix', 'observation.field.gnss_hdop', 'observation.field.gnss_sats');
+  header.push(...ENV_KEYS.map((k) => `observation.env.${k}`));
+}
+const fieldCells = (f) => {
+  const g = f.g || [];
+  const m = f.m || [];
+  const e = f.env || {};
+  const at = (a, i) => (a[i] === undefined || a[i] === null ? '' : a[i]);
+  return [
+    at(g, 0), at(g, 1), at(g, 2),
+    ...MOB.map((_, i) => at(m, i)),
+    at(m, 4),
+    at(m, 5),
+    m[6] === undefined ? '' : m[6] < 0 ? '' : m[6] / 10,
+    at(m, 7),
+    ...ENV_KEYS.map((k) => (typeof e[k] === 'number' ? e[k] : '')),
+  ];
+};
+
 const epRows = [];
 let globalIndex = 0;
 let epIndex = 0;
+/** Our episode id -> [episode_index, frame timestamps], for the synthetic join. */
+const epById = new Map();
 
 /**
  * Running per-column statistics.
@@ -230,6 +282,7 @@ for (const ep of withRobot) {
   const instruction = ep.meta.instruction || ep.meta.title || ep.meta.task || 'unspecified';
   const ti = taskRow(instruction);
   const rows = [header.join(',')];
+  const tsList = [];
   let n = 0;
 
   for (const f of ep.frames) {
@@ -260,11 +313,14 @@ for (const ep of withRobot) {
         cells.push(p ? p[0] : '', p ? p[1] : '', p ? p[2] : '');
       }
     }
+    if (FIELD) cells.push(...fieldCells(f));
     observe(cells);
     rows.push(cells.join(','));
+    tsList.push(f.ts);
     n++;
     globalIndex++;
   }
+  epById.set(ep.meta.id, [epIndex, tsList]);
 
   const name = `episode_${String(epIndex).padStart(6, '0')}`;
   await writeFile(path.join(OUT, 'data', 'chunk-000', `${name}.csv`), rows.join('\n') + '\n');
@@ -333,8 +389,111 @@ const info = {
         'WebXR hand joint order. Desktop sessions record one hand; a headset ' +
         'records two. Columns are padded to the widest episode in this set.',
     },
+    ...(FIELD
+      ? {
+          'observation.terrain': {
+            dtype: 'float32',
+            shape: [3],
+            names: ['elevation_m', 'slope_deg', 'surface'],
+            note: "Ground under the head in the twin's metre frame (mapled). surface: 0 terrain, 1 road, 2 mud.",
+          },
+          'observation.field': {
+            dtype: 'float32',
+            shape: [8],
+            names: [...MOB.map((m) => `mobility_${m}`), 'relay_link', 'gnss_fix', 'gnss_hdop', 'gnss_sats'],
+            note: 'The twin analysis at the head: mobility 0 GO / 1 SLOW-GO / 2 NO-GO; relay link 0..100; GNSS fix 0 none..4 RTK fixed; blank where the recording predates it.',
+          },
+          'observation.env': { dtype: 'float32', shape: [ENV_KEYS.length], names: ENV_KEYS },
+        }
+      : {}),
   },
 };
+
+/* ---- 5. synthetic perception, if given -------------------------------- */
+
+/** A numpy .npy (v1.0) for a C-order array. */
+function npy(typed, shape, descr) {
+  let head = `{'descr': '${descr}', 'fortran_order': False, 'shape': (${shape.join(', ')}${shape.length === 1 ? ',' : ''}), }`;
+  const total = 10 + head.length + 1;
+  head += ' '.repeat((64 - (total % 64)) % 64) + '\n';
+  const pre = Buffer.alloc(10);
+  pre.write('\x93NUMPY', 0, 'latin1');
+  pre[6] = 1;
+  pre[7] = 0;
+  pre.writeUInt16LE(head.length, 8);
+  return Buffer.concat([pre, Buffer.from(head, 'latin1'), Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength)]);
+}
+
+let synthRows = [];
+let synthClasses = null;
+if (SYNTH) {
+  const sl = (await readFile(SYNTH, 'utf8')).split('\n').filter((l) => l.trim()).map((l) => {
+    try {
+      return JSON.parse(l);
+    } catch {
+      return null;
+    }
+  });
+  const head = sl.find((r) => r?.t === 'synthetic_set');
+  synthClasses = head?.classes || null;
+  const per = new Map();
+  let unmatched = 0;
+  for (const r of sl) {
+    if (r?.t !== 'synthetic') continue;
+    const hit = epById.get(r.meta.episode);
+    if (!hit) {
+      unmatched++;
+      continue;
+    }
+    const [ei, ts] = hit;
+    // The nearest written frame on the episode clock.
+    let fi = 0;
+    for (let k = 1; k < ts.length; k++) if (Math.abs(ts[k] - r.meta.ts) < Math.abs(ts[fi] - r.meta.ts)) fi = k;
+    const k = per.get(ei) || 0;
+    per.set(ei, k + 1);
+    const dir = path.join('synthetic', 'chunk-000', `episode_${String(ei).padStart(6, '0')}`);
+    await mkdir(path.join(OUT, dir), { recursive: true });
+    const base = path.join(dir, `sample_${String(k).padStart(3, '0')}`);
+    const { width: W, height: H } = r.meta;
+    const files = {};
+    const put = async (suffix, buf) => {
+      const rel = `${base}_${suffix}`.split(path.sep).join('/');
+      await writeFile(path.join(OUT, rel), buf);
+      files[suffix.replace(/\.\w+$/, '')] = rel;
+    };
+    const raw = (b) => Buffer.from(b, 'base64');
+    if (r.rgb_png) await put('rgb.png', raw(r.rgb_png.slice(r.rgb_png.indexOf(',') + 1)));
+    const u16 = (b) => {
+      const buf = raw(b);
+      return new Uint16Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+    };
+    await put('depth_cm.npy', npy(u16(r.depth_cm_u16_b64), [H, W], '<u2'));
+    if (r.depth_noisy_cm_u16_b64) await put('depth_noisy_cm.npy', npy(u16(r.depth_noisy_cm_u16_b64), [H, W], '<u2'));
+    await put('class.npy', npy(new Uint8Array(raw(r.class_u8_b64)), [H, W], '|u1'));
+    await put('instance.npy', npy(u16(r.instance_u16_b64), [H, W], '<u2'));
+    synthRows.push({
+      episode_index: ei,
+      frame_index: fi,
+      timestamp: r.meta.ts,
+      sample_id: r.meta.id,
+      rig: r.meta.rig || 'eye',
+      width: W,
+      height: H,
+      camera: r.meta.camera,
+      depth: r.meta.depth,
+      depth_noisy: r.meta.depth_noisy || null,
+      histogram: r.meta.semantic?.histogram || null,
+      files,
+    });
+  }
+  console.log(`synthetic: ${synthRows.length} samples joined to ${per.size} episode(s)${unmatched ? `, ${unmatched} from episodes not in this set` : ''}`);
+  info.synthetic = {
+    samples: synthRows.length,
+    index: 'meta/synthetic.jsonl',
+    classes: 'meta/synthetic_classes.json',
+    channels: { rgb: 'png sRGB', depth_cm: 'npy uint16 (H,W) view depth cm, 0 = none', depth_noisy_cm: 'npy uint16, simulated stereo RGB-D', class: 'npy uint8 class id', instance: 'npy uint16 instance id' },
+  };
+}
 
 const statsOut = {};
 header.forEach((name, k) => {
@@ -351,6 +510,10 @@ header.forEach((name, k) => {
 await writeFile(path.join(OUT, 'meta', 'stats.json'), JSON.stringify(statsOut, null, 2) + '\n');
 
 await writeFile(path.join(OUT, 'meta', 'info.json'), JSON.stringify(info, null, 2) + '\n');
+if (SYNTH) {
+  await writeFile(path.join(OUT, 'meta', 'synthetic.jsonl'), synthRows.map((r) => JSON.stringify(r)).join('\n') + (synthRows.length ? '\n' : ''));
+  await writeFile(path.join(OUT, 'meta', 'synthetic_classes.json'), JSON.stringify(synthClasses, null, 2) + '\n');
+}
 await writeFile(
   path.join(OUT, 'meta', 'tasks.jsonl'),
   [...taskIndex].map(([task, task_index]) => JSON.stringify({ task_index, task })).join('\n') + '\n',

@@ -57,7 +57,66 @@ export const RIGS = {
   eye: { id: 'eye', ko: '조작자 시점', height: null, pitch: null, fov: null },
   quadruped: { id: 'quadruped', ko: '사족보행 전면 카메라', height: 0.55, pitch: -0.12, fov: 70 },
   humanoid: { id: 'humanoid', ko: '휴머노이드 머리 카메라', height: 1.3, pitch: -0.2, fov: 62 },
+  // The manipulator's eye on the object: the operator's hand, looking down the
+  // back of it the way the camera panel's wrist feeds do.
+  wrist_left: { id: 'wrist_left', ko: '왼손목 카메라', hand: 'left', fov: 78 },
+  wrist_right: { id: 'wrist_right', ko: '오른손목 카메라', hand: 'right', fov: 78 },
+  // A small UAV holding over the operator, camera straight down: the
+  // overhead the console's orthophoto is, from the air at this moment.
+  uav: { id: 'uav', ko: 'UAV 하향 카메라', height: 25, pitch: -Math.PI / 2, fov: 70 },
 };
+
+/**
+ * Stereo RGB-D depth error, the D435-class model the depth channel is noised
+ * with: axial RMS error z^2 * subpixel / (fx * baseline), no return past
+ * `maxM` or nearer than `minM`, dropout on depth discontinuities (stereo
+ * fails at occluding edges) and a small random speckle. Published-figure
+ * order of magnitude (Intel RealSense D435: 50 mm baseline, ~0.08 px subpixel
+ * at its default preset, 0.3..10 m usable), not a calibration of a unit.
+ */
+export const DEPTH_SENSOR = { model: 'stereo D435-class', baselineM: 0.05, subpixel: 0.08, minM: 0.3, maxM: 10, edgeJump: 0.08, speckle: 0.01 };
+
+/** mulberry32: a seeded PRNG, so a sample's noise is the same every time it is regenerated. */
+function prng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Clean view depth (cm) to what the stereo sensor would report (cm, 0 = no return). */
+export function noisyDepth(depth, width, height, fx, seed, S = DEPTH_SENSOR) {
+  const rnd = prng(seed);
+  const gauss = () => Math.sqrt(-2 * Math.log(Math.max(1e-12, rnd()))) * Math.cos(2 * Math.PI * rnd());
+  const out = new Uint16Array(depth.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const d = depth[i];
+      if (!d) continue;
+      const z = d / 100;
+      if (z < S.minM || z > S.maxM) continue;
+      let edge = false;
+      // Four neighbours, inside the image: x +- 1 must not wrap to the next row.
+      for (const j of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]) {
+        if (j < 0 || j >= depth.length) continue;
+        const n = depth[j];
+        if (!n || Math.abs(n - d) / d > S.edgeJump) {
+          edge = true;
+          break;
+        }
+      }
+      if (edge || rnd() < S.speckle) continue;
+      const sigma = (z * z * S.subpixel) / (fx * S.baselineM);
+      out[i] = Math.max(1, Math.min(65535, Math.round((z + gauss() * sigma) * 100)));
+    }
+  }
+  return out;
+}
 /** Samples kept in memory before the oldest go; each is ~100-200 kB at 320x200. */
 export const BUFFER_MAX = 240;
 
@@ -141,8 +200,9 @@ export class SyntheticCapture {
    * @param {THREE.Object3D[]} [o.hide] never in any synthetic frame (spatial UI)
    * @param {() => object} [o.context] conditions/sun/episode for the meta
    */
-  constructor(engine, { terrain, world, factory = null, replay = () => null, hide = [], context = () => ({}) }) {
+  constructor(engine, { terrain, world, factory = null, replay = () => null, hide = [], context = () => ({}), hands = null }) {
     this.engine = engine;
+    this.hands = hands;
     this.terrain = terrain;
     this.world = world;
     this.factory = factory;
@@ -231,6 +291,8 @@ export class SyntheticCapture {
     const r = E.renderer;
     const scene = E.scene;
     const src = camera || (rig !== 'eye' ? this.rigCamera(rig) : E.camera);
+    // A wrist rig with no tracked hand has no view to give.
+    if (!src) return null;
     src.updateWorldMatrix(true, false);
     const cam = new THREE.PerspectiveCamera(src.fov || 70, width / height, Math.max(0.05, src.near || 0.05), Math.max(src.far || 520, 520));
     src.getWorldPosition(cam.position);
@@ -353,6 +415,10 @@ export class SyntheticCapture {
     }
 
     const fy = height / 2 / Math.tan((cam.fov * Math.PI) / 360);
+    const seed = (Date.now() ^ (this.count * 2654435761)) >>> 0;
+    const noisy = noisyDepth(depth, width, height, fy, seed);
+    let noisyValid = 0;
+    for (let i = 0; i < N; i++) if (noisy[i]) noisyValid++;
     const meta = {
       id: `yp-synth-${Date.now().toString(36)}-${++this.count}`,
       site: this.terrain.spec.id,
@@ -372,6 +438,7 @@ export class SyntheticCapture {
         quaternion: cam.quaternion.toArray().map((v) => +v.toFixed(6)),
       },
       depth: { encoding: 'uint16 little-endian, centimetres along -Z (view depth), 0 = no hit', valid_px: valid, min_m: valid ? dMin / 100 : null, max_m: valid ? dMax / 100 : null },
+      depth_noisy: { ...DEPTH_SENSOR, seed, valid_px: noisyValid, encoding: 'as depth; 0 = no return (range, edge, speckle)' },
       semantic: { encoding: 'uint8 class id per pixel (CLASSES)', classes: CLASSES.map(({ id, name, ko }) => ({ id, name, ko })), histogram: Object.fromEntries(CLASSES.map((c) => [c.name, hist[c.id]])) },
       instance: {
         encoding: 'uint16 little-endian instance id per pixel, 0 = none',
@@ -415,10 +482,11 @@ export class SyntheticCapture {
       rgb_png: png(rgbImg),
       semantic_preview_png: png(semImg),
       depth_cm_u16_b64: b64(new Uint8Array(depth.buffer)),
+      depth_noisy_cm_u16_b64: b64(new Uint8Array(noisy.buffer)),
       class_u8_b64: b64(cls),
       instance_u16_b64: b64(new Uint8Array(inst.buffer)),
     };
-    this.last = { meta, depth, cls, inst };
+    this.last = { meta, depth, noisy, cls, inst };
     return sample;
   }
 
@@ -427,6 +495,18 @@ export class SyntheticCapture {
     const R = RIGS[id] || RIGS.eye;
     const E = this.engine;
     const cam = this._cam;
+    if (R.hand) {
+      const H = this.hands;
+      const h = E.mode === 'xr' ? H?.xrHands?.find((x) => x.id === R.hand && x.active) : H?.desktopHand;
+      if (!h?.active) return null;
+      cam.position.copy(h.position);
+      cam.quaternion.copy(h.quaternion);
+      cam.rotateX(-0.9);
+      cam.translateZ(0.06);
+      cam.fov = R.fov;
+      cam.updateMatrixWorld(true);
+      return cam;
+    }
     E.camera.updateWorldMatrix(true, false);
     E.camera.getWorldPosition(cam.position);
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(E.camera.getWorldQuaternion(new THREE.Quaternion()));
@@ -454,6 +534,7 @@ export class SyntheticCapture {
     if (this._acc < this.every) return null;
     this._acc = 0;
     const sample = this.capture({ width: this.size[0], height: this.size[1], rig: this.rig });
+    if (!sample) return null;
     sample.meta.episode = logger.episode?.id ?? null;
     sample.meta.ts = Math.round(logger.t * 1e4) / 1e4;
     sample.meta.rig = this.rig;
@@ -495,6 +576,7 @@ export class SyntheticCapture {
   /** Capture and hand the sample to the browser as one JSON file. */
   download(opts = {}) {
     const sample = this.capture({ rig: this.rig, ...opts });
+    if (!sample) return null;
     const blob = new Blob([JSON.stringify(sample)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);

@@ -868,6 +868,7 @@ const synthetic = terrain
       terrain,
       world,
       factory,
+      hands,
       replay: () => replay,
       hide: [spatial.root],
       context: () => {
@@ -971,6 +972,8 @@ const SYNTH_MODES = [
   { every: 2, rig: 'eye', label: '자동 2s · 시점' },
   { every: 2, rig: 'quadruped', label: '자동 2s · 사족' },
   { every: 2, rig: 'humanoid', label: '자동 2s · 휴머노이드' },
+  { every: 2, rig: 'wrist_right', label: '자동 2s · 손목' },
+  { every: 4, rig: 'uav', label: '자동 4s · UAV' },
 ];
 const cameraPanel = new CameraPanel({
   multicam,
@@ -2156,6 +2159,10 @@ desktop.on('keypress', (code) => {
 function saveSynthetic() {
   if (!synthetic) return false;
   const meta = synthetic.download();
+  if (!meta) {
+    hud.toast('합성 프레임 없음', 'warn', `${synthetic.rig.toUpperCase()} · NO VIEW (HAND NOT TRACKED)`);
+    return false;
+  }
   logger.event('synthetic_frame', { id: meta.id, pose: meta.camera.position, classes: meta.semantic.histogram, instances: meta.instance.visible_ids });
   hud.toast('합성 데이터 프레임 저장', 'info', `RGB · DEPTH · SEMANTIC · INSTANCE · ${meta.instance.visible_ids} OBJ`);
   return true;

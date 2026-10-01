@@ -800,6 +800,17 @@ Semantic·Instance Label)" 항목입니다. 라벨은 픽셀 추정이 아니라
   에피소드 시계라 같은 에피소드의 프레임 `ts`와 맞물리고, 데이터셋 내보내기(B) 때
   `yp-synthetic-*.jsonl`(헤더 1줄 + 샘플 1줄씩, 메모리 상한 240장)로 함께 저장됩니다.
   헤드셋에서는 GPU 리드백이 프레임을 끊으므로 `synthXR=1`일 때만 켜집니다.
+- **리그**: 조작자 시점 · 사족 전면(0.55 m) · 휴머노이드 머리(1.3 m) · 왼/오른손목(손 자세, 물체를 내려다봄)
+  · UAV 하향(조작자 위 25 m, 수직). 손이 추적되지 않으면 손목 리그는 샘플을 만들지 않습니다.
+- **센서 잡음 심도** (`depth_noisy`): 정답 심도 옆에 스테레오 RGB-D(D435급) 모델로 잡음을 넣은 채널 —
+  축방향 RMS z²·서브픽셀/(fx·기선), 기선 50 mm·서브픽셀 0.08 px, 0.3–10 m 밖은 무반환, 깊이
+  불연속(가림 경계) 탈락, 1 % 스펙클. 샘플별 시드로 재현됩니다. 제품 공칭치 수준이지 특정 기기 보정이 아닙니다.
+- **LeRobot 변환**: `node tools/to-lerobot.mjs session.jsonl out --synthetic yp-synthetic-*.jsonl` —
+  필드 세션이면 프레임 표에 `observation.terrain`(고도·경사·노면) · `observation.field`(기동성 4종 ·
+  중계소 · GNSS 측위·HDOP·위성 수) · `observation.env`(시정·강수·…·태양 고도·조도·착엽률·기온) 열이
+  붙고(옛 기록에 없는 채널은 0이 아니라 빈칸), 합성 샘플은 `synthetic/chunk-000/episode_*/sample_*_{rgb.png,
+  depth_cm.npy, depth_noisy_cm.npy, class.npy, instance.npy}`로 풀려 `meta/synthetic.jsonl`이 에피소드 시계의
+  가장 가까운 프레임에 이어 줍니다. `npm run test:lerobot`이 잡음 법칙과 변환을 확인합니다.
 
 `npm run test:synth`가 지면 픽셀의 심도를 높이장 광선 교차와 대조하고(최대 0.7 %), 가장 많이
 보인 나무의 픽셀 중심이 그 산포 행의 투영 위치에 오는지, 반 걸음 움직여도 ID가 유지되는지 확인합니다.
