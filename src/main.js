@@ -433,7 +433,9 @@ function applyFieldConditions() {
   if (!terrain) return;
   const L = terrain.lighting;
   const w = terrain.weather;
-  const capturedAllowed = !!capturedFieldSky && w.visibility >= 180 && w.dust < 0.2 && w.rainRate < 0.15 && w.preset !== 'night';
+  // The captured HDRI is a midday sky: past dusk or before the sun is well up
+  // it would put noon behind a dawn, so the sun-coloured dome stands in.
+  const capturedAllowed = !!capturedFieldSky && w.visibility >= 180 && w.dust < 0.2 && w.rainRate < 0.15 && w.preset !== 'night' && L.daySky !== false;
 
   engine.scene.fog ||= new THREE.Fog(L.fog.color, L.fog.near, L.fog.far);
   engine.scene.fog.color.set(L.fog.color);

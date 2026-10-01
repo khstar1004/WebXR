@@ -237,6 +237,8 @@ export class TerrainSite {
     this._dust = null;
     this._wetUniform = { value: this.weather.wet };
     this._windStrength = { value: 0.018 };
+    /** Leaf-on fraction, shared by every crown's leaf shader (`_applySeason`). */
+    this._leafOn = { value: 1 };
     this._head = new THREE.Vector3();
     /** Seconds, for the leaves' sway; one uniform shared by every canopy. */
     this.windTime = { value: 0 };
@@ -1073,7 +1075,7 @@ export class TerrainSite {
       if (m.models[id + '_far']) files.push(id + '_far');
     }
     const loaded = new Map();
-    const wind = { time: this.windTime, strength: this._windStrength };
+    const wind = { time: this.windTime, strength: this._windStrength, leafOn: this._leafOn };
     await Promise.all(
       files.map(async (id) => {
         try {
@@ -1179,7 +1181,10 @@ export class TerrainSite {
       const k = ((s.color >> sh) & 255) / Math.max(1, (FOLIAGE_REFERENCE >> sh) & 255);
       return 1 + (Math.min(2.2, Math.max(0.5, k)) - 1) * 0.65;
     });
-    const cut = 0.45 + (1 - s.leafOn) * 0.42;
+    // The twin's leaf-on floor (0.34) is what a bare stand still costs a radio
+    // or a GNSS signal -- branches and stems, which the bark meshes already
+    // draw. The leaf cards are the rest: none in midwinter, all of them in leaf.
+    this._leafOn.value = Math.min(1, Math.max(0, (s.leafOn - 0.34) / 0.66));
     const tc = new THREE.Color(tint[0], tint[1], tint[2]);
     for (const inst of this._instancers) {
       if (inst.kind !== 'broadleaf') continue;
@@ -1189,12 +1194,11 @@ export class TerrainSite {
             if (!mat?.userData.leaf) continue;
             mat.userData.baseColor ||= mat.color.clone();
             mat.color.copy(mat.userData.baseColor).multiply(tc);
-            mat.alphaTest = cut;
           }
         }
       }
     }
-    this.seasonApplied = { id: s.id, leafOn: Math.round(s.leafOn * 100) / 100, cut: Math.round(cut * 100) / 100 };
+    this.seasonApplied = { id: s.id, leafOn: Math.round(s.leafOn * 100) / 100 };
   }
 
   /** For the frame record and the card: the sun, rounded. */
@@ -1264,13 +1268,21 @@ export class TerrainSite {
     const visibility = clampVisibility(w.visibility ?? w.fog?.[1]);
     const fogNear = Math.max(0.8, Math.min(w.fog?.[0] ?? visibility * 0.28, visibility * 0.35));
     return {
-      sky: { top: w.sky[0], horizon: w.sky[1], ground: w.sky[2] },
+      // At a low sun the dome takes the sun's colour at the horizon and dims
+      // overhead; the captured noon HDRI is not used then (see main).
+      sky: {
+        top: mixHex(w.sky[0], 0x0b1626, day ? 0.55 * low * (1 - skyK) + 0.25 * (1 - dusk) : 0),
+        horizon: day ? mixHex(w.sky[1], sunColorAt(sun.altitudeDeg), 0.5 * low) : w.sky[1],
+        ground: w.sky[2],
+      },
       fog: { color: w.sky[1], near: fogNear, far: visibility },
       sun: { color: sunColor, intensity: w.sun * sunK * dusk * (0.52 + w.light * 0.48), dir, altitude: sun.altitudeDeg, azimuth: sun.azimuthDeg },
       hemi: { sky: hemiSky, ground: 0x4a5236, intensity: w.hemi * dusk * skyK * (0.55 + w.light * 0.45) },
       exposure: w.exposure * (0.6 + 0.4 * dusk) * (0.8 + 0.2 * skyK) * (0.42 + w.light * 0.58),
       envIntensity: (0.28 + 0.62 * (1 - w.wet)) * skyK * (0.45 + w.light * 0.55),
       skyK,
+      /** Whether a photographed midday sky can stand for this sun. */
+      daySky: sun.altitudeDeg >= 12,
     };
   }
 
@@ -1459,7 +1471,10 @@ function prepareModel(scene, wind = null) {
       if (!mat) continue;
       // Leaves come through as alpha-tested cards; keep them two-sided and
       // out of the material dressing pass, which would clone every one.
-      const leaf = mat.transparent || mat.alphaTest > 0;
+      // Foliage: alpha-tested cards, or -- on a tree model -- any surface that
+      // is not bark. tree_canopyBroad's crown loads as an opaque glTF material
+      // and was being left in full leaf all winter.
+      const leaf = mat.transparent || mat.alphaTest > 0 || (!!wind && !/bark/i.test(mat.name || ''));
       mat.userData.leaf = leaf;
       if (leaf) {
         mat.side = THREE.DoubleSide;
@@ -1474,9 +1489,41 @@ function prepareModel(scene, wind = null) {
       if (wind && !mat.userData.wind) {
         mat.userData.wind = true;
         const k = leaf ? 1 : 0.35;
+        // Leaf fall thins the crown in clumps: a stable hash of ~40 cm cells of
+        // the model (offset per tree) against the season's leaf-on fraction.
+        // Raising the alpha cut instead turned the mip-filtered card edges
+        // into a speckle at distance.
+        const thin = leaf && wind.leafOn;
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uWindTime = wind.time;
           shader.uniforms.uWindBase = wind.strength;
+          if (thin) {
+            shader.uniforms.uLeafOn = wind.leafOn;
+            shader.vertexShader = shader.vertexShader
+              .replace('#include <common>', 'varying vec3 vLeafCell;\n#include <common>')
+              .replace(
+                '#include <begin_vertex>',
+                `#include <begin_vertex>
+	#ifdef USE_INSTANCING
+	vLeafCell = floor(position * 6.0) + mod(floor(instanceMatrix[3].xyz), 97.0) * 7.0;
+	#else
+	vLeafCell = floor(position * 6.0);
+	#endif`,
+              );
+            shader.fragmentShader = shader.fragmentShader
+              .replace('#include <common>', 'uniform float uLeafOn;\nvarying vec3 vLeafCell;\n#include <common>')
+              .replace(
+                '#include <alphatest_fragment>',
+                `#include <alphatest_fragment>
+	{
+		// Hoskins' hash13, no sin(): a sin() hash collapses to one value per
+		// tree at these magnitudes in fp32, which is how the crowns stayed full.
+		vec3 hp = fract(vLeafCell * 0.1031);
+		hp += dot(hp, hp.zyx + 31.32);
+		if (uLeafOn < 0.999 && fract((hp.x + hp.y) * hp.z) > uLeafOn) discard;
+	}`,
+              );
+          }
           shader.vertexShader = shader.vertexShader
             .replace('void main() {', 'uniform float uWindTime;\nuniform float uWindBase;\nvoid main() {')
             .replace(
@@ -1495,7 +1542,7 @@ function prepareModel(scene, wind = null) {
 	}`,
             );
         };
-        mat.customProgramCacheKey = () => `wind${k}`;
+        mat.customProgramCacheKey = () => `wind${k}${thin ? 'leaf' : ''}`;
       }
     }
     parts.push({ geometry: o.geometry, material: o.material, matrix: m });
