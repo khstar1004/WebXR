@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TUNING, BRAND } from '../config.js';
 import { scoreEpisode, gradeHistogram } from './Quality.js';
+import { cleanEpisode } from './AutoClean.js';
 
 const r4 = (n) => Math.round(n * 10000) / 10000;
 const poseArr = (p, q) => [r4(p.x), r4(p.y), r4(p.z), r4(q.x), r4(q.y), r4(q.z), r4(q.w)];
@@ -35,6 +36,20 @@ export class ActionLogger {
     this.archive = []; // completed episodes this session
     /** Optional `(episodeId) => annotation` used to enrich the export. */
     this.annotate = null;
+    /** Optional `(episode) => card`: the dataset card stamped onto each episode as it is filed. */
+    this.cardFor = null;
+    /** Optional `() => card`: the session's card, written at the head of the export. */
+    this.sessionCard = null;
+    /** Optional `(episodeId) => object`: independent human review of incidents. */
+    this.incidentReviewFor = null;
+    /** Optional `(episodes) => object`: aggregate incident-review status. */
+    this.incidentReviewSummary = null;
+    /** Optional `(x, z) => [y, slopeDeg, surfaceCode]`: the terrain under each frame. */
+    this.terrainAt = null;
+    /** (x, z) -> [mobility code per platform..., relay link 0..100, GNSS fix, HDOP x10, sats] on a terrain site. */
+    this.fieldAt = null;
+    /** Optional `() => object`: live weather, visibility and scenario state. */
+    this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
     // they are counted as they happen rather than summed over the archive.
     this.totals = { episodes: 0, frames: 0, events: 0, joints: 0, dof: 0, perTask: {} };
@@ -175,7 +190,7 @@ export class ActionLogger {
   /**
    * @param {string} taskId
    * @param {string} taskTitle
-   * @param {{seed?: number, tier?: number, augment?: string, augmentEn?: string}} [variant]
+   * @param {{seed?: number, tier?: number, augment?: string, augmentEn?: string, mission?: object, controlMode?: string, scenario?: object}} [variant]
    *   the run's seed, difficulty tier and scene augmentation. All recorded in
    *   the header: the bay's layout is generated from the seed, so without it an
    *   episode cannot be reproduced, and the augmentation is the condition the
@@ -209,6 +224,16 @@ export class ActionLogger {
       // a different kind of demonstration from a solo one, and the header is
       // where that has to be said; the frames carry the hands themselves.
       party: variant.party ?? null,
+      // The official mission row is reference metadata. It declares the target
+      // sequence/modules/metrics without claiming those modules are live here.
+      mission: variant.mission ?? null,
+      controlMode: variant.controlMode ?? 'teleoperation_demonstration',
+      // Deterministic condition schedule selected before recording began.
+      // Runtime observations and operator responses remain in events/frames.
+      scenario: variant.scenario ?? null,
+      // Conditions are copied again into every frame because the field
+      // director may change them halfway through a run.
+      environment: this.environmentAt?.() || null,
       // `action_space`, not `robot`: the annotation layer writes a decorative
       // `robot: 'AR-07'` into the same object on export and was silently
       // clobbering this, which produced a dataset with zero usable frames.
@@ -242,6 +267,15 @@ export class ActionLogger {
     // Graded now, from these frames, before anything else sees the episode:
     // the header the converter reads and the card the operator reads agree.
     ep.quality = scoreEpisode(ep);
+    // The cleaning pass, and the card: both from these frames, both in the
+    // header, so the file that leaves here is already packaged.
+    ep.clean = cleanEpisode(ep);
+    try {
+      ep.card = this.cardFor?.(ep) || null;
+    } catch (e) {
+      console.warn('[logger] card failed', e);
+      ep.card = null;
+    }
     this.archive.push(ep);
     this.totals.episodes++;
     this.totals.quality = gradeHistogram(this.archive);
@@ -304,6 +338,17 @@ export class ActionLogger {
     const frame = { t: 'f', ts: r4(ts), head, hands, obj, ctrl };
     const robot = this._robot();
     if (robot) frame.r = robot;
+    // The ground under the head, on a terrain site: [height m, grade deg,
+    // surface code]. Three numbers that turn a head path into a locomotion
+    // sample -- without them "walked 18 m" says nothing about the hill.
+    if (this.terrainAt) frame.g = this.terrainAt(head[0], head[2]);
+    // ...and what that ground means to a machine: GO / SLOW-GO / NO-GO for
+    // each platform under the weather, and the handset's link to the relay.
+    if (this.fieldAt) {
+      const m = this.fieldAt(head[0], head[2]);
+      if (m) frame.m = m;
+    }
+    if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }
 
@@ -387,12 +432,20 @@ export class ActionLogger {
         byTask,
         byPrimitive,
         quality: gradeHistogram(chosen),
+        incident_review: this.incidentReviewSummary?.(chosen) || null,
+        card: this.sessionCard?.() || null,
       }),
     ];
     for (const ep of chosen) {
       const { frames, events, ...meta } = ep;
       const ann = this.annotate?.(ep.id) || null;
-      lines.push(JSON.stringify({ t: 'meta', ...meta, ...(ann ? stripSegments(ann) : {}) }));
+      const incidentReview = this.incidentReviewFor?.(ep.id) || null;
+      lines.push(JSON.stringify({
+        t: 'meta',
+        ...meta,
+        ...(ann ? stripSegments(ann) : {}),
+        ...(incidentReview ? { incident_review: incidentReview } : {}),
+      }));
       if (ann?.segments?.length) {
         lines.push(JSON.stringify({ t: 'ann', episode: ep.id, segments: ann.segments }));
       }

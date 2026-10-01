@@ -441,6 +441,8 @@ export class InteractionWorld {
     this.buttons = [];
     this.latches = [];
     this.colliders = []; // meshes a dropped object can rest on
+    /** `(x, z) => y`: the terrain under a free object, on a site that has one. */
+    this.groundAt = null;
 
     this.raycaster = new THREE.Raycaster();
     this.raycaster.far = TUNING.grabRange;
@@ -845,14 +847,23 @@ export class InteractionWorld {
       }
     }
     let onSurface = false;
+    // What is under it: the nearest collider below (a bench top, a pallet),
+    // or the ground itself. On a terrain site the ground is a function, not a
+    // mesh -- 131 k triangles under a ray per free object per frame is what
+    // that function exists to avoid -- and it is asked directly.
+    let floor = -Infinity;
     if (this.colliders.length) {
       _v.copy(o.position);
       _v.y += 1.2;
       this.raycaster.set(_v, DOWN);
       this.raycaster.far = 3.5;
       const hits = this.raycaster.intersectObjects(this.colliders, false);
-      if (hits.length) {
-        const restY = hits[0].point.y + g.restOffset;
+      if (hits.length) floor = hits[0].point.y;
+    }
+    if (this.groundAt) floor = Math.max(floor, this.groundAt(o.position.x, o.position.z));
+    {
+      if (floor > -Infinity) {
+        const restY = floor + g.restOffset;
         if (o.position.y <= restY) {
           o.position.y = restY;
           // A light object dropped from height skips once; a heavy one, or a
@@ -879,7 +890,8 @@ export class InteractionWorld {
       o.quaternion.slerpQuaternions(s.from, s.to, 1 - (1 - k) * (1 - k));
       if (k >= 1) g._settle = null;
     }
-    if (o.position.y < -2) g.reset(); // fell off the world
+    // fell off the world
+    if (o.position.y < (this.groundAt ? this.groundAt(o.position.x, o.position.z) - 3 : -2)) g.reset();
   }
 
   /**

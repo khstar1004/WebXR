@@ -18,13 +18,16 @@ const arg = (k, d) => {
   return i > 0 ? process.argv[i + 1] : d;
 };
 const bay = arg('--bay', '1');
-const site = process.argv.includes('--site');
-const out = arg('--out', `dev/shots/bay${bay}${site ? '-site' : ''}.jpg`);
+// `--site` is the captured office; `--map yangpyeong` the field. Either
+// way the frame is taken from the bay's stand point.
+const map = arg('--map', process.argv.includes('--site') ? 'pangyo' : 'none');
+const site = map !== 'none';
+const out = arg('--out', `dev/shots/bay${bay}${site ? `-${map === 'pangyo' ? 'site' : map}` : ''}.jpg`);
 const extra = arg('--query', '');
 const gallery = process.argv.includes('--gallery');
 
 const query = [
-  site ? 'site=pangyo' : 'site=none',
+  `site=${map}`,
   'real=1',
   'party=0',
   `bay=${bay}`,

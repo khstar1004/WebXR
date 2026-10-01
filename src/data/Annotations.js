@@ -198,7 +198,7 @@ export function qualityReport(ann) {
   return {
     rows: [
       { label: '프롬프트 완성도', value: pct(prompt), frac: prompt, color: '#8fd45f' },
-      { label: '영상 동기화', value: pct(sync), frac: sync, color: '#ffb02e' },
+      { label: '프레임 동기화', value: pct(sync), frac: sync, color: '#ffb02e' },
       { label: '관절 결측치', value: pct(drop), frac: 1 - drop, color: drop > 0.08 ? '#ffd24a' : '#8fd45f', invert: true },
       {
         label: '액션 레이블',

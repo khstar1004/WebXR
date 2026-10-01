@@ -80,7 +80,27 @@ export class Atmosphere {
     this.engine.scene.add(sky);
     this.engine.scene.background = null;
     this.sky = sky;
+    this.setSky({ top, horizon, ground });
     return sky;
+  }
+
+  /** Repaint the existing dome when the field director changes conditions. */
+  setSky({ top = 0x2f6ba8, horizon = 0xc6d7e6, ground = 0x9aa3a8 } = {}) {
+    if (!this.sky) return;
+    const pos = this.sky.geometry.attributes.position;
+    const colors = this.sky.geometry.attributes.color;
+    const radius = this.sky.geometry.parameters?.radius || 100;
+    const cTop = new THREE.Color(top);
+    const cHor = new THREE.Color(horizon);
+    const cGnd = new THREE.Color(ground);
+    const c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const h = pos.getY(i) / radius;
+      if (h >= 0) c.copy(cHor).lerp(cTop, Math.pow(h, 0.65));
+      else c.copy(cHor).lerp(cGnd, Math.min(1, -h * 3));
+      colors.setXYZ(i, c.r, c.g, c.b);
+    }
+    colors.needsUpdate = true;
   }
 
   /**

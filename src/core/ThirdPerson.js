@@ -82,6 +82,11 @@ export class ThirdPerson {
     this._walkable = fn;
   }
 
+  /** The ground, on a terrain site: the boom must not sink into a rise behind the operator. */
+  setGround(fn) {
+    this._ground = fn;
+  }
+
   setEnabled(on) {
     if (this.enabled === on) return;
     if (!on) this.tooClose = false;
@@ -126,8 +131,9 @@ export class ThirdPerson {
       .addScaledVector(_flat, -dist)
       .setY(anchor.y + this.height - Math.max(0, -_fwd.y) * 0.35);
 
-    // Keep the boom out of the scenery.
+    // Keep the boom out of the scenery -- and above the hillside.
     const blocked = this._collide(_head, this._want);
+    if (this._ground) blocked.y = Math.max(blocked.y, this._ground(blocked.x, blocked.z) + 0.4);
 
     // Aim at the *subject* -- the space between the operator's head and their
     // hand -- rather than at a point projected out in front of them. Aiming

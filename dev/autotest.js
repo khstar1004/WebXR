@@ -34,7 +34,9 @@ function harness() {
       }
     }
   };
-  const camPos = () => E.rig.position.clone().setY(1.62);
+  // Eye height above the rig, not at y = 1.62: on the hillside the rig's own
+  // y is the ground under it.
+  const camPos = () => E.rig.position.clone().add(new THREE.Vector3(0, 1.62, 0));
   // Aim at what you can see, not at the pivot: most props have their origin at
   // the base, and a ray through that point sails under the geometry.
   const wpos = (o) => new THREE.Box3().setFromObject(o).getCenter(V());
@@ -84,6 +86,18 @@ function harness() {
     E.rig.position.set(st.standPoint.x, 0, st.standPoint.z);
     tick(2);
     return st;
+  };
+  /** Stand on a world point (the ground settles the rig's y on the next tick). */
+  const goTo = (p) => {
+    E.rig.position.x = p.x;
+    E.rig.position.z = p.z;
+    tick(3);
+  };
+  /** Hold Ctrl (crouch) for a while, or let it go. */
+  const crouch = (on, ticks = 50) => {
+    if (on) D.keys.add('ControlLeft');
+    else D.keys.delete('ControlLeft');
+    tick(ticks);
   };
 
   /** Candidate aim points for an object, best-guess first. */
@@ -243,7 +257,7 @@ function harness() {
     A, E, W, HS, T, F, D, H, errors,
     tick, aim, click, grab, release, carryTo, alignHeld, pressBtn, toggleLatch, aimPoints,
     spinKnob, inspectHeld, probeAt, stand, gOf, zOf, kOf, bOf, lOf, wpos, setReach,
-    walkTo, probe,
+    walkTo, probe, goTo, crouch,
     ctxOf: (id) => T.tasks.get(id).ctx,
   };
 }
@@ -349,17 +363,121 @@ const SOLVERS = {
     h.carryTo('rack_slot' + h.ctxOf('t08_fault').refs.FAULT);
     h.pressBtn('rack_restart');
   },
+
+  /* ---- the field stations at 양평 ------------------------------------ */
+
+  f01_patrol(h) {
+    const r = h.ctxOf('f01_patrol').refs;
+    for (const g of r.gates) h.goTo(g.pos);
+    h.goTo(r.home.pos);
+    h.pressBtn('patrol_report');
+  },
+
+  f02_litter(h) {
+    h.grab('litter');
+    h.carryTo('lz_drop');
+    h.pressBtn('evac_call');
+  },
+
+  f03_radio(h) {
+    h.grab('fld_antenna');
+    h.carryTo('fld_antenna_port');
+    // tune to the channel the board called, not to the end stop
+    const ctx = h.ctxOf('f03_radio');
+    const k = h.kOf('fld_freq');
+    h.walkTo(h.wpos(k.object));
+    for (const p of h.aimPoints(k.object)) {
+      h.aim(p);
+      if (h.H.hoverTarget === k) break;
+    }
+    if (h.H.hoverTarget !== k) throw new Error('freq knob not hoverable');
+    const channelOf = (n) => Math.round(n * 7) + 1;
+    for (let i = 0; i < 400 && channelOf(k.normalized) !== ctx.state.target; i++) {
+      h.W.scrollKnob(h.H, 0.04);
+      h.tick(1);
+    }
+    h.pressBtn('fld_ptt');
+    h.tick(160);
+  },
+
+  f04_bounding(h) {
+    const r = h.ctxOf('f04_bounding').refs;
+    for (const c of r.covers) {
+      h.goTo(c.behind);
+      h.crouch(true, 90);
+    }
+    h.crouch(false, 40);
+    h.pressBtn('bound_clear');
+  },
+
+  f05_shell(h) {
+    h.pressBtn('shell_safety');
+    // A shell carried across the rack seats in the first cradle it passes,
+    // as it would in anyone's hands; aim each one at whichever is still free.
+    for (let i = 0; i < 4; i++) {
+      h.grab('shell' + i);
+      const free = [0, 1, 2, 3].find((j) => !h.zOf('shell_slot' + j).occupied);
+      h.carryTo('shell_slot' + free);
+    }
+    h.pressBtn('shell_done');
+  },
+
+  f06_haul(h) {
+    h.grab('haul_jerry');
+    h.carryTo('haul_drop');
+    h.grab('haul_ammo');
+    h.carryTo('haul_drop');
+    h.pressBtn('haul_done');
+  },
+
+  f07_mine(h) {
+    const r = h.ctxOf('f07_mine').refs;
+    h.grab('detector');
+    for (const m of r.mines) {
+      const p = m.anchor.position.clone();
+      h.walkTo(p, 0.45);
+      h.aim(p);
+      h.setReach(p);
+      h.tick(40);
+      if (!m.found) throw new Error('mine not detected at ' + p.toArray().map((n) => n.toFixed(1)).join(','));
+    }
+    h.release();
+    h.tick(10);
+    // Any flag seats in any found zone (the task step is `anyOrder: true` and
+    // every zone accepts every flag tag) -- a flag carried across the field
+    // seats in the first open zone its path passes near, same as a shell
+    // carried across the rack. Aim each one at whichever is still free.
+    r.mines.forEach((m, i) => {
+      h.grab('flag' + i);
+      const free = r.mines.map((_, j) => j).find((j) => !h.zOf('mine_zone' + j).occupied);
+      h.carryTo('mine_zone' + free);
+    });
+    h.pressBtn('lane_clear');
+  },
+
+  f08_entry(h) {
+    const r = h.ctxOf('f08_entry').refs;
+    h.goTo(r.outside.pos);
+    h.toggleLatch('bunker_door');
+    h.goTo(r.inside.pos);
+    h.grab('intel_docs');
+    h.inspectHeld(70);
+    h.release();
+    h.tick(10);
+    h.goTo(r.outside.pos);
+    h.pressBtn('entry_clear');
+  },
 };
 
 /* ------------------------------------------------------------------ */
 
 /**
- * @param {{tier?: number|null}} [opts] which difficulty tier to drive. Defaults
+ * @param {{tier?: number|null, beforeStart?:(x:object)=>void, onStarted?:(x:object)=>void}} [opts] which difficulty tier to drive. Defaults
  *   to 0 -- the solvers below are written against the standard procedure, and a
  *   bay that has already been cleared would otherwise serve its expert variant
  *   (longer manifests, no hints) and fail for the right reasons.
  */
-export async function runAll({ tier = 0 } = {}) {
+export async function runAll({ tier = 0, beforeStart = null, onStarted = null } = {}) {
   const h = harness();
   const results = [];
   const prevTier = h.T.forceTier;
@@ -371,7 +489,9 @@ export async function runAll({ tier = 0 } = {}) {
     const before = h.A.logger.archive.length;
     let err = null;
     try {
+      beforeStart?.({ index: i, id, station: st, harness: h });
       h.T.start(st);
+      onStarted?.({ index: i, id, station: st, harness: h });
       h.tick(3);
       SOLVERS[id](h);
       h.tick(5);

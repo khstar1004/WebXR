@@ -15,8 +15,14 @@ export class Party {
    *   `code` joins by five-digit session code instead of room name; the room
    *   id then comes back in the welcome.
    */
-  constructor({ room = 'main', name = '', mode = 'desktop', path = '/party', code = null } = {}) {
+  constructor({ room = 'main', name = '', mode = 'desktop', path = '/party', code = null, suffix = '' } = {}) {
     this.room = room;
+    /**
+     * Appended to the room name on the wire, never shown. Two operators in
+     * the same named room but on different maps would otherwise share a hall
+     * that only one of them can see; the map is part of the room's identity.
+     */
+    this.suffix = suffix;
     this.name = name;
     this.mode = mode;
     this.path = path;
@@ -59,7 +65,7 @@ export class Party {
 
   get url() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const q = this.joinCode ? `code=${encodeURIComponent(this.joinCode)}` : `room=${encodeURIComponent(this.room)}`;
+    const q = this.joinCode ? `code=${encodeURIComponent(this.joinCode)}` : `room=${encodeURIComponent(this.room + this.suffix)}`;
     return `${proto}://${location.host}${this.path}?${q}`;
   }
 
@@ -93,7 +99,7 @@ export class Party {
       if (!msg || typeof msg.t !== 'string') return;
       if (msg.t === 'welcome') {
         this.id = msg.id;
-        this.room = msg.room || this.room;
+        if (msg.room) this.room = this.suffix && msg.room.endsWith(this.suffix) ? msg.room.slice(0, -this.suffix.length) : msg.room;
         if (msg.code) this.code = msg.code;
         this.connected = true;
         if (Array.isArray(msg.hosts)) this.hosts = msg.hosts.filter((h) => typeof h === 'string');
@@ -141,6 +147,56 @@ export class Party {
       this.connect();
     }, this._backoff);
     this._backoff = Math.min(15000, this._backoff * 1.7);
+  }
+
+  /**
+   * Move this page into another room -- by code or by name -- on a fresh
+   * socket, without a reload. The boot card's pairing flow (`joinByCode`,
+   * `joinRoom` in main.js) is built on this; it used to be a `location.href`
+   * reload, which on a headset was the whole asset download again.
+   *
+   * A refused code marks the party closed so it stops retrying; switching
+   * away from it is what reopens it.
+   *
+   * @param {{code?: string|null, room?: string}} to
+   */
+  switchTo({ code = null, room = null } = {}) {
+    clearTimeout(this._retry);
+    this._retry = null;
+    clearInterval(this._pingTimer);
+    this._pingTimer = null;
+    this._pings.clear();
+    const ws = this.ws;
+    this.ws = null;
+    const was = this.connected;
+    this.connected = false;
+    this.id = null;
+    if (ws) {
+      // Its close handler would schedule a reconnect to the *old* room.
+      ws.onclose = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      try {
+        ws.close();
+      } catch {
+        /* already gone */
+      }
+    }
+    if (code) {
+      this.joinCode = code;
+      this.code = code;
+    } else {
+      this.joinCode = null;
+      this.code = null;
+      if (room) this.room = room;
+    }
+    this.denied = false;
+    this._closed = false;
+    this._backoff = 1000;
+    // The first welcome in the new room is a join, not a rejoin.
+    this._joined = 0;
+    if (was) this._emit('disconnect', {});
+    return this.connect();
   }
 
   /** Tell the room you are now in a headset (or back at a desk). */

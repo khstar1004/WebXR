@@ -147,6 +147,14 @@ export class Hud {
     }
   }
 
+  /** The terrain line on the facility plate (outdoor sites); empty hides it. */
+  setField(text) {
+    const el = this.el.field || (this.el.field = document.getElementById('site-tag-field'));
+    if (!el) return;
+    el.classList.toggle('hidden', !text);
+    if (el.textContent !== text) el.textContent = text || '';
+  }
+
   /** Show or hide the frame around the headset's-eye inset. */
   /** The key list for the monitor; toggles, returns the new state. */
   toggleHelp(force) {
@@ -189,7 +197,9 @@ export class Hud {
 
   showTask(spec, steps) {
     this.el.task.classList.remove('hidden');
-    this.el.id.textContent = `TASK ${String(spec.index).padStart(2, '0')}`;
+    this.el.id.textContent = spec.mission?.officialId
+      ? `TASK ${String(spec.index).padStart(2, '0')} · ${spec.mission.officialId}`
+      : `TASK ${String(spec.index).padStart(2, '0')}`;
     this.el.title.textContent = spec.title;
     this.updateSteps(steps, steps[0]?.hint || '');
   }
@@ -322,7 +332,7 @@ export class Hud {
       const card = document.createElement('div');
       card.className = 'ml-card' + (rec ? ' cleared' : '');
       card.innerHTML = `
-        <div class="c-id">BAY ${String(s.index).padStart(2, '0')}</div>
+        <div class="c-id">${this.bayLabel || 'BAY'} ${String(s.index).padStart(2, '0')}</div>
         <div class="c-t">${s.title}</div>
         <div class="c-en">${s.en}</div>
         <div class="c-d">${s.desc}</div>
@@ -334,6 +344,35 @@ export class Hud {
       card.onclick = () => onPick(s);
       this.el.grid.appendChild(card);
     });
+  }
+
+  /**
+   * The bounties on the mission board: accepted ones first, with progress.
+   * @param {Array<{id:string,title:string,accepted:boolean,done:boolean,count:number,target:number,frac:number,reward:{mileage:number}}>} quests
+   */
+  buildQuests(quests) {
+    const el = this.el.quests || (this.el.quests = document.getElementById('ml-quests'));
+    if (!el) return;
+    const list = (quests || []).filter((q) => q.accepted);
+    el.classList.toggle('hidden', !list.length);
+    el.replaceChildren();
+    if (!list.length) return;
+    const head = document.createElement('div');
+    head.className = 'mq-head';
+    head.textContent = `수락한 소요 공고 · ${list.length} · O 키로 보드 열기`;
+    el.append(head);
+    for (const q of list) {
+      const div = document.createElement('div');
+      div.className = 'mq' + (q.done ? ' done' : '');
+      const b = document.createElement('b');
+      b.textContent = q.title;
+      const s = document.createElement('span');
+      s.textContent = `${q.id} · ${q.count}/${q.target}${q.done ? ` · 보상 ${q.reward.mileage} 마일리지` : ''}`;
+      const bar = document.createElement('i');
+      bar.style.setProperty('--p', `${Math.round(q.frac * 100)}%`);
+      div.append(b, s, bar);
+      el.append(div);
+    }
   }
 
   toggleList(force) {

@@ -1,0 +1,258 @@
+/**
+ * Smoke test for the 양평 field site: the hillside under the operator, the
+ * eight field stations by the book, and the packaging that leaves with every
+ * run -- the dataset card, the auto-clean pass, the bounty board.
+ *
+ *   SMOKE_QUERY="site=yangpyeong&real=0&veg=0" node dev/page-smoke.mjs dev/field-smoke.js
+ *   npm run test:field
+ *
+ * Run from the page console (on the field map):
+ *   const t = await import('/dev/field-smoke.js'); await t.run();
+ */
+import * as THREE from 'three';
+import { runAll, harness } from '/dev/autotest.js';
+
+const TAG = '[smoke]';
+
+export async function run() {
+  const A = window.AAF;
+  if (!A) throw new Error('window.AAF is not up yet');
+  const results = [];
+  const check = (name, ok, detail = '') => {
+    results.push({ name, ok });
+    const line = `${TAG} ${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? '  ' + detail : ''}`;
+    if (ok) console.log(line);
+    else console.error(line);
+  };
+  const near = (a, b, eps) => Math.abs(a - b) <= eps;
+
+  /* ---- 1. the site ------------------------------------------------------ */
+  const T = A.terrain;
+  check('the terrain site loaded', !!T && A.siteId === 'yangpyeong', A.siteId);
+  if (!T) {
+    console.log(`${TAG} done: 0/${results.length} passed`);
+    return;
+  }
+  check('the brand followed the map', document.title.includes('양평') && /YANGPYEONG/.test(document.getElementById('site-tag-en')?.textContent || ''));
+  check('eight field stations stand on the pads', A.factory.stations.length === 8 && A.factory.stations.every((s) => s.field && near(s.position.y, T.groundY(s.position.x, s.position.z), 0.02)));
+  check('every station pad is level', A.factory.stations.every((s) => T.slopeAt(s.position.x + 1.5, s.position.z + 1.5) < 0.01));
+  check('the walk mask reaches every station', A.factory.stations.every((s) => A.walk.test(s.standPoint.x, s.standPoint.z)));
+  const [sx, sz] = T.spec.spawn;
+  check('the guide legs were solved on the mask', Array.isArray(T.spec.legs) && T.spec.legs.every((l) => l && l.length >= 2), T.spec.legs.map((l) => (l ? l.length : 'x')).join(' '));
+  check('the weather was drawn and lights the scene', !!T.weather?.id && !!A.engine.scene.fog, T.weather?.en);
+  const conditionPanel = A.panels.conditionsPanel;
+  check('the live condition director is available in the field', !!conditionPanel?.available);
+  conditionPanel.onSelect('preset:fog');
+  check('the condition director updates fog, light and dataset state together', T.weather.preset === 'fog' && near(A.engine.scene.fog.far, T.weather.visibility, 0.01) && A.logger.environmentAt().preset === 'fog');
+  conditionPanel.onSelect('event:whiteout');
+  check('the director can inject and clear a bounded incident', T.conditionEvent?.id === 'whiteout' && A.logger.environmentAt().visibility_m === 9);
+  conditionPanel.onSelect('event:clear');
+  check('clearing the incident restores the selected baseline', !T.conditionEvent && T.weather.preset === 'fog' && T.weather.visibility === 120);
+
+  // The twin's analysis, painted into the ground shader: every layer must
+  // compile and the overlay must reach the shader as a texture.
+  check('the field analysis was built on the levelled ground', !!T.analysis && T.analysis.places.length === 6 && A.factory.stations.every((s) => T.fieldAt(s.position.x, s.position.z)?.length === 8));
+  const shown = [];
+  for (let i = 0; i < 6; i++) {
+    const layer = T.cycleLayer();
+    shown.push(layer?.id ?? 'off');
+    A.engine.renderer.render(A.engine.scene, A.engine.camera);
+  }
+  const broken = (A.engine.renderer.info.programs || []).filter((p) => p.diagnostics && !p.diagnostics.runnable);
+  check('every analysis layer compiles and the cycle returns to the photograph', broken.length === 0 && shown.at(-1) === 'off' && shown.length === 6, shown.join(' > '));
+  T.setLayer('mob:UGV');
+  check('a mobility layer paints a texture over the field', !!T._layerUniforms.uLayer.value && T._layerUniforms.uLayerK.value === 1 && !!T._layerGroup);
+  T.setLayer(null);
+  conditionPanel.onSelect('clock:1110');
+  check('the panel clock moves the sun and records the change', T.sunSnapshot().clock === '18:30' && A.factory.lightOffset.y < 12 * 0.5, `${T.sunSnapshot().clock} alt ${T.sunSnapshot().sun_alt_deg}°`);
+  conditionPanel.onSelect('layer:comms');
+  check('the panel opens an analysis layer', T.layer?.id === 'comms');
+  conditionPanel.onSelect('layer:off');
+  conditionPanel.onSelect('clock:630');
+
+  const h = harness();
+  const { E, D } = h;
+
+  /* ---- 2. the ground under the feet -------------------------------------- */
+  h.goTo({ x: sx, z: sz });
+  check('the rig stands on the ground at the spawn', near(E.rig.position.y, T.groundY(sx, sz), 0.01), `${E.rig.position.y.toFixed(2)} vs ${T.groundY(sx, sz).toFixed(2)}`);
+  // walk up the relay hill: the rig must follow the ground, not the spawn's level
+  const hill = { x: 560, z: 60 };
+  h.goTo(hill);
+  check('...and follows the hillside', near(E.rig.position.y, T.groundY(hill.x, hill.z), 0.01) && T.groundY(hill.x, hill.z) > T.groundY(sx, sz) + 1, `${E.rig.position.y.toFixed(2)} m`);
+  h.goTo({ x: sx, z: sz });
+  // Walking into the tent row west of the spawn with the keys held: the walk
+  // must slide along the tents rather than stop at them.
+  {
+    // straight at the middle of the nearest tent (the spawn row itself is
+    // the gap between two tents, which is why it is the spawn)
+    const tent = T.meta.props.footprints[0];
+    D.yaw = Math.atan2(-(tent.x - sx), -(tent.z - sz));
+    D.keys.add('KeyW');
+    h.tick(300);
+    D.keys.delete('KeyW');
+    h.tick(20);
+    const d = Math.hypot(E.rig.position.x - sx, E.rig.position.z - sz);
+    const toTent = Math.hypot(tent.x - sx, tent.z - sz);
+    check('a walk into a tent slides along it instead of stopping', d > toTent - 3.2 && A.walk.test(E.rig.position.x, E.rig.position.z) && !(Math.hypot(E.rig.position.x - tent.x, E.rig.position.z - tent.z) < 2.2), `${d.toFixed(1)} m of ${toTent.toFixed(1)} m to the tent centre`);
+    check('...and the eased walk has stopped after the key is released', D._vel.speed < 0.05, `${D._vel.speed.toFixed(3)} m/s`);
+    h.goTo({ x: sx, z: sz });
+    D._vel.reset();
+  }
+  // the teleport arc lands on the terrain, not on y = 0
+  {
+    const tp = A.teleport;
+    const hand = { ray: { origin: new THREE.Vector3(sx, T.groundY(sx, sz) + 1.4, sz), dir: new THREE.Vector3(0, 0.35, -1).normalize() } };
+    tp.aiming = true;
+    tp._hand = hand;
+    tp.update();
+    check('the teleport arc lands on the ground', tp.disc.visible && near(tp.target.y, T.groundY(tp.target.x, tp.target.z), 0.05), `y ${tp.target.y.toFixed(2)} ground ${T.groundY(tp.target.x, tp.target.z).toFixed(2)}`);
+    tp._hide();
+    tp.aiming = false;
+    // ...and an arc that meets a tent lands beside it, on open ground
+    const tent = T.meta.props.footprints[0];
+    // straight down onto the tent's near wall, half a metre inside it
+    const lx = tent.x + Math.sin(tent.yaw) * (tent.d / 2 - 0.5);
+    const lz = tent.z + Math.cos(tent.yaw) * (tent.d / 2 - 0.5);
+    const from = new THREE.Vector3(lx, T.groundY(lx, lz) + 2.5, lz);
+    const dir = new THREE.Vector3(0, -1, 0);
+    tp.aiming = true;
+    tp._hand = { ray: { origin: from, dir } };
+    tp.update();
+    const landedOpen = tp.disc.visible && tp.valid && A.walk.test(tp.target.x, tp.target.z);
+    check('an arc onto a tent is moved to the nearest open ground', landedOpen, `valid ${tp.valid} at ${tp.target.x.toFixed(1)},${tp.target.z.toFixed(1)}`);
+    tp._hide();
+    tp.aiming = false;
+  }
+  // a dropped object comes to rest on the slope, not at the pad's height
+  {
+    const g = A.world.grabbables.find((x) => x.tag === 'haul_ammo');
+    const x = hill.x;
+    const z = hill.z;
+    g.object.position.set(x, T.groundY(x, z) + 1.5, z);
+    g._vy = 0;
+    g._grounded = false;
+    h.tick(120);
+    check('a free object settles onto the terrain', near(g.object.position.y - g.restOffset, T.groundY(x, z), 0.03), `${(g.object.position.y - g.restOffset).toFixed(2)} vs ${T.groundY(x, z).toFixed(2)}`);
+    g.reset();
+  }
+
+  /* ---- 3. every station, by the book --------------------------------------- */
+  const profiles = ['baseline', 'visibility', 'storm', 'degraded', 'night', 'compound', 'baseline', 'visibility'];
+  const all = await runAll({
+    tier: 0,
+    beforeStart: ({ index }) => {
+      A.scenarioDirector.select(profiles[index]);
+    },
+    onStarted: ({ harness: runHarness }) => {
+      runHarness.tick(4);
+      if (A.scenarioDirector.state.incident) A.scenarioDirector.acknowledge('continue', A.tasks.time);
+    },
+  });
+  for (const r of all.results) {
+    check(
+      `station ${String(r.bay).padStart(2, '0')} ${r.id}`,
+      r.ok,
+      r.ok ? `rank ${r.rank} · ${r.errors} err · ${r.frames} frames` : `stuck at ${r.step} ${r.err || ''}`.slice(0, 200),
+    );
+  }
+  const logger = A.logger;
+  const eps = logger.archive;
+  check('eight episodes were filed', eps.length >= 8, `${eps.length}`);
+  check('every episode carries an official mission row', eps.every((e) => e.mission?.officialId && e.controlMode === 'teleoperation_demonstration'));
+  check('every episode records the mission plan and initial state', eps.every((e) => e.events.some((x) => x.e === 'mission_plan' && x.d?.initialState?.environment)));
+  check('every episode carries a reproducible scenario plan and report', eps.every((e) => e.scenario?.id && e.scenarioReport?.status === 'review' && e.events.some((x) => x.e === 'scenario_plan')));
+  check('the circuit covered multiple environmental baselines', new Set(eps.map((e) => e.environment?.preset)).size >= 5, [...new Set(eps.map((e) => e.environment?.preset))].join(' '));
+  check('timed incidents were captured during active operations', ['whiteout', 'rainBurst', 'blackout'].every((id) => eps.some((e) => e.frames.some((f) => f.env?.event === id))), eps.flatMap((e) => e.frames.map((f) => f.env?.event).filter(Boolean)).filter((v, i, a) => a.indexOf(v) === i).join(' '));
+  check('environment transitions are explicit episode events', eps.filter((e) => e.events.some((x) => x.e === 'environment_change')).length >= 3);
+  const scenarioStates = new Set(eps.flatMap((e) => e.events.filter((x) => x.e === 'scenario_state').map((x) => x.d?.state)));
+  check('the scenario lifecycle records detection through review', ['candidate', 'corroborated', 'acknowledged', 'responding', 'resolved', 'review'].every((s) => scenarioStates.has(s)), [...scenarioStates].join(' '));
+  check('operator response latency is measured', eps.some((e) => e.scenarioReport?.incidents.some((i) => typeof i.ack_latency_s === 'number')));
+
+  /* ---- 4. the packaging ------------------------------------------------------ */
+  const shell = eps.find((e) => e.task === 'f05_shell');
+  check('an episode carries its class and site in the header', !!shell && shell.taxonomy === 'M001' && shell.site === 'yangpyeong' && typeof shell.weather === 'string');
+  check('...and a dataset card', !!shell?.card && shell.card.basic.code === '[군수-M001]' && shell.card.context.load_kg === 43, shell?.card?.basic.id);
+  check('the card reads the terrain under the station', shell?.card?.context.terrain.kind === 'terrain' && typeof shell.card.context.terrain.slope_deg === 'number' && ['road', 'terrain', 'mud'].includes(shell.card.context.terrain.surface), JSON.stringify(shell?.card?.context.terrain));
+  check('the card says what the weather was', shell?.card?.context.weather.id === shell?.environment?.id);
+  check('the card measures environmental coverage', eps.every((e) => e.card?.context?.environment?.samples > 0) && eps.some((e) => e.card.context.environment.events.length));
+  check('the card names the sensor rig', /데스크톱|Quest/.test(shell?.card?.sensors.platform || ''));
+  const haul = eps.find((e) => e.task === 'f06_haul');
+  const climb = haul?.events.find((e) => e.e === 'task_custom' && e.d?.name === 'haul');
+  check('the climb was measured into the episode', !!climb && typeof climb.d.rise_m === 'number' && typeof climb.d.max_slope_deg === 'number', climb ? `+${climb.d.rise_m} m, ${climb.d.max_slope_deg}°` : 'no haul event');
+  const patrol = eps.find((e) => e.task === 'f01_patrol');
+  const gates = patrol?.events.filter((e) => e.e === 'task_custom' && e.d?.name === 'gate') || [];
+  check('every gate logged slope and surface', gates.length === 4 && gates.every((g) => typeof g.d.slope_deg === 'number' && g.d.surface));
+  const gFrames = haul?.frames.filter((f) => Array.isArray(f.g) && f.g.length === 3) || [];
+  check('every frame carries the ground under the head', haul && gFrames.length === haul.frames.length && gFrames.some((f) => f.g[1] > 0), `${gFrames.length}/${haul?.frames.length}`);
+  const mFrames = haul?.frames.filter((f) => Array.isArray(f.m) && f.m.length === 8 && f.m.slice(0, 4).every((c) => c >= 0 && c <= 2) && f.m[4] >= 0 && f.m[5] >= 0 && f.m[5] <= 4) || [];
+  check('every frame carries mobility per platform and the relay link', haul && mFrames.length === haul.frames.length, `${mFrames.length}/${haul?.frames.length} · ${JSON.stringify(haul?.frames[0]?.m)}`);
+  check('the card carries the twin analysis', !!shell?.card?.context.terrain.analysis?.link && !!shell.card.context.terrain.analysis.place && !!shell.card.context.terrain.analysis.gnss?.fix, shell?.card?.context.terrain.analysis?.gnss?.fix);
+  const radio = eps.find((e) => e.task === 'f03_radio');
+  const comms = radio?.events.find((e) => e.e === 'task_custom' && e.d?.name === 'comms');
+  check('the radio report records the link it keyed on', !!comms && typeof comms.d.relay_quality === 'number' && !!comms.d.relay_state, comms ? `${comms.d.relay_quality} ${comms.d.relay_state} · ${comms.d.relay_distance_m} m` : 'no comms event');
+  const boundEv = eps.find((e) => e.task === 'f04_bounding')?.events.find((e) => e.e === 'task_custom' && e.d?.name === 'bound');
+  check('the bounding report says whether the range OP could see the operator', !!boundEv && typeof boundEv.d.op_visible === 'boolean' && boundEv.d.op_distance_m > 0, boundEv ? JSON.stringify(boundEv.d) : 'no bound event');
+  const sunFrames = eps.flatMap((e) => e.frames).filter((f) => typeof f.env?.sun_alt_deg === 'number' && f.env.lux > 0 && f.env.optical);
+  check('every field frame carries the sun and the light it makes', sunFrames.length === eps.reduce((n, e) => n + e.frames.length, 0), `${sunFrames.length} frames · ${eps[0]?.frames[0]?.env?.clock} alt ${eps[0]?.frames[0]?.env?.sun_alt_deg}°`);
+  const envFrames = eps.flatMap((e) => e.frames).filter((f) => f.env?.visibility_m);
+  check('every field frame carries synchronized conditions', envFrames.length === eps.reduce((n, e) => n + e.frames.length, 0), `${envFrames.length} frames`);
+  // A climb is slower than the flat: the same stick push covers less ground uphill.
+  {
+    const { slopeFactor } = await import('/src/core/DesktopControls.js');
+    const up = slopeFactor(T.groundY.bind(T), 566, 18, 1, 0); // toward the relay hill
+    const flat = slopeFactor(T.groundY.bind(T), 540, -50, 1, 0);
+    check('walking uphill is slower than on the flat', up < flat && flat > 0.9 && up < 0.95, `up ${up.toFixed(2)} flat ${flat.toFixed(2)}`);
+  }
+  check('every episode was auto-cleaned', eps.every((e) => e.clean && typeof e.clean.keptFrac === 'number'));
+  const campaignState = A.campaign.state;
+  check('the operational campaign requires three records per condition cell', campaignState.policy.id === 'operational' && campaignState.matrix.target === 3 && campaignState.matrix.readyTasks === 0, `${campaignState.matrix.evidenceUnits}/${campaignState.matrix.targetUnits}`);
+  const degradedRow = campaignState.matrix.rows.find((r) => r.taskId === 'f04_bounding');
+  const incidentRow = campaignState.matrix.rows.find((r) => r.taskId === 'f03_radio');
+  check('steady low visibility is separate from sudden incident evidence', degradedRow?.counts.degraded === 1 && degradedRow.counts.incident === 0 && incidentRow?.counts.incident === 1 && incidentRow.counts.degraded === 0);
+  const assignment = A.campaign.assign('f01_patrol');
+  check('the campaign planner arms the next field collection', assignment?.taskId === 'f01_patrol' && assignment.policyTarget === 3 && A.scenarioDirector.state.assignment?.taskId === 'f01_patrol', JSON.stringify(assignment));
+
+  const reviewEp = eps.find((e) => e.scenarioReport?.incidents?.length && e.quality?.grade !== 'X');
+  const reviewIncident = reviewEp?.scenarioReport?.incidents?.[0];
+  A.incidentReviews.cycleValidity(reviewEp.id, reviewIncident.id);
+  A.incidentReviews.cycleResponse(reviewEp.id, reviewIncident.id);
+  const aar = A.incidentReviews.summary(eps);
+  check('a human AAR decision is stored independently from scenario evidence', aar.reviewed === 1 && aar.valid === 1 && aar.effective === 1 && reviewEp.scenarioReport.incidents[0].review === undefined);
+  const sessionCard = A.cards.session();
+  check('the session card aggregates archive, campaign and AAR status', sessionCard.outcome.runs === eps.length && sessionCard.structure.episodes === eps.length && Object.keys(sessionCard.basic.byClass).length >= 5 && sessionCard.context.coverage.target_per_cell === 3 && sessionCard.context.incident_review.reviewed === 1, JSON.stringify(sessionCard.basic.byClass));
+  const jsonl = logger.toJSONL();
+  const head = JSON.parse(jsonl.split('\n')[0]);
+  check('the export leads with the session card', head.t === 'dataset' && head.card?.kind === 'session');
+  const metas = jsonl.split('\n').map((l) => JSON.parse(l)).filter((l) => l.t === 'meta');
+  check('every exported episode carries its card and clean spans', metas.length > 0 && metas.every((m) => m.card?.kind === 'episode' && m.clean && m.taxonomy));
+  check('the reviewed incident decision travels in the JSONL meta record', metas.find((m) => m.id === reviewEp.id)?.incident_review?.incidents?.[0]?.response === 'effective');
+
+  /* ---- 5. the bounty board ----------------------------------------------------- */
+  const Q = A.quests;
+  Q.clear();
+  check('bounties are posted for this map', Q.list.length >= 5 && Q.list.every((q) => q.here));
+  // The bounty with the loosest grade floor: the autotest's hand teleports,
+  // which the QC pass rightly marks down, and a bounty asking for B would
+  // (rightly) refuse the run. What is under test is the matching.
+  const QID = 'Q-L001-02';
+  check('accepting a bounty takes', Q.accept(QID) && Q.get(QID).accepted);
+  const bound = eps.find((e) => e.task === 'f04_bounding');
+  check('the run qualifies on grade', ['A', 'B', 'C'].includes(bound?.quality?.grade), `grade ${bound?.quality?.grade} ${bound?.quality?.flags?.join(',')}`);
+  const moved = Q.match(bound, { weather: T.weather.id });
+  check('a qualifying run counts toward it', moved.length === 1 && moved[0].count === 1 && Q.get(QID).count === 1, JSON.stringify(moved.map((m) => [m.quest.id, m.count])));
+  const wrong = Q.match(eps.find((e) => e.task === 'f05_shell'), { weather: T.weather.id });
+  check('a run of another class does not', wrong.length === 0);
+  const rejected = Q.match({ ...bound, id: bound.id + 'x', quality: { ...bound.quality, grade: 'X' } }, { weather: T.weather.id });
+  check('a rejected run does not', rejected.length === 0);
+  let last = null;
+  const target = Q.get(QID).target;
+  for (let i = 1; i < target; i++) last = Q.match({ ...bound, id: bound.id + i }, { weather: T.weather.id });
+  check('meeting the target pays the reward', !!last?.[0]?.completed && Q.ledger.mileage === Q.get(QID).reward.mileage && Q.get(QID).done, `mileage ${Q.ledger.mileage}`);
+  check('the board persists', JSON.parse(localStorage.getItem('aaf.quests') || '{}').rewards?.length === 1);
+  Q.clear();
+
+  const failed = results.filter((r) => !r.ok).length;
+  console.log(`${TAG} done: ${results.length - failed}/${results.length} passed`);
+  return { passed: results.length - failed, failed };
+}

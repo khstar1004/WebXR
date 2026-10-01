@@ -35,6 +35,12 @@ const HDRIS = [
     why: 'closer, warmer, more metal -- for the maintenance bays',
     author: 'Sergej Majboroda, Jarod Guest',
   },
+  {
+    slug: 'kloofendal_48d_partly_cloudy_puresky',
+    file: 'sky_1k.hdr',
+    why: 'an open sky with a low sun -- the field site at 양평 is lit by this',
+    author: 'Greg Zaal',
+  },
 ];
 
 const url = (slug) => `https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/${slug}_1k.hdr`;

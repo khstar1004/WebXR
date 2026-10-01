@@ -226,7 +226,7 @@ export class WorldPanel {
     const g = this.g;
     const W = this.cv.width;
     const tint = spec?.color || C.accent;
-    const id = `임무 ${String(spec?.index ?? 0).padStart(2, '0')}`;
+    const id = spec?.mission?.officialId || `임무 ${String(spec?.index ?? 0).padStart(2, '0')}`;
     // stencilled designator, on a stamped tag
     g.fillStyle = 'rgba(0,0,0,0.45)';
     g.beginPath();

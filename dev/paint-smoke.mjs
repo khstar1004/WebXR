@@ -73,6 +73,15 @@ const { CapturePanel } = await import('../src/ui/xr/panels/CapturePanel.js');
 const { AnnotatePanel } = await import('../src/ui/xr/panels/AnnotatePanel.js');
 const { DatasetPanel } = await import('../src/ui/xr/panels/DatasetPanel.js');
 const { CameraPanel } = await import('../src/ui/xr/panels/CameraPanel.js');
+const { CardPanel } = await import('../src/ui/xr/panels/CardPanel.js');
+const { QuestPanel } = await import('../src/ui/xr/panels/QuestPanel.js');
+const { ConditionsPanel } = await import('../src/ui/xr/panels/ConditionsPanel.js');
+const { CoveragePanel } = await import('../src/ui/xr/panels/CoveragePanel.js');
+const { IncidentReviewPanel } = await import('../src/ui/xr/panels/IncidentReviewPanel.js');
+const { CollectionCampaign } = await import('../src/data/Campaign.js');
+const { IncidentReviewStore } = await import('../src/data/IncidentReview.js');
+const { QuestBoard } = await import('../src/data/Quests.js');
+const { buildSessionCard, buildEpisodeCard, sessionSettings } = await import('../src/data/DatasetCard.js');
 const { Keyboard3D } = await import('../src/ui/xr/Keyboard3D.js');
 const { WristMenu } = await import('../src/ui/xr/WristMenu.js');
 
@@ -103,10 +112,26 @@ function fakeEpisode(id = 'demo-1') {
 
 const logger = {
   recording: false,
+  archive: [{
+    ...fakeEpisode('coverage-1'), task: 'field-1', quality: { grade: 'A' },
+    environment: { visibility_m: 420 },
+    scenario: { id: 'SCN-PAINT', profileId: 'visibility' },
+    scenarioReport: {
+      status: 'review',
+      incidents: [{ id: 'VIS-LOSS-01', event: 'whiteout', started_s: 1.2, acknowledged_s: 2.1, ack_latency_s: 0.9, action: 'continue', resolution: 'timer' }],
+    },
+  }],
   totals: { episodes: 3, frames: 5400, events: 42, joints: 135000, perTask: {} },
   stats: { duration: 12.5, frames: 375, events: 12, tracked: 4, episodes: 3, live: false },
   hands: { active: [{ active: true, held: null, position: new THREE.Vector3() }] },
 };
+const panelSpecs = Array.from({ length: 8 }, (_, i) => ({
+  id: `field-${i + 1}`,
+  title: `야전 수집 과업 ${i + 1}`,
+  mission: { officialId: `B-H${String(18 + i).padStart(3, '0')}` },
+}));
+const campaign = new CollectionCampaign({ logger, specs: panelSpecs, siteId: 'paint', scenarioDirector: { available: true, assign: () => true } });
+const incidentReviews = new IncidentReviewStore({ storage: localStorage, key: 'paint.incident-reviews' });
 
 const capture = {
   replay: { paused: false },
@@ -139,11 +164,48 @@ const multicam = {
 const store = new AnnotationStore();
 const ann = store.attach(fakeEpisode(), { title: '무전기 결속' });
 
+// The dataset card and quest board read live off a "site" the fixtures stand
+// in for -- a card built with `site: null` is the hangar/indoor shape.
+const cardCtx = {
+  site: null,
+  siteId: 'pangyo',
+  weather: null,
+  engine: { mode: 'desktop' },
+  hands: {},
+  logger: { archive: [{ ...fakeEpisode(), task: 't01_radio', started: new Date().toISOString(), quality: { grade: 'A', score: 96 }, clean: { keptFrac: 0.92, removedS: 1.4, spans: [1], counts: { jitter: 1 } } }], interval: 1 / 30 },
+  annotations: store,
+  session: sessionSettings(new URLSearchParams('unit=테스트분대&day=1')),
+  specOf: () => ({ id: 't01_radio', title: '무전기 준비', desc: '통신 점검', load: 2, taxonomy: 'M002' }),
+  stationOf: () => null,
+};
+const quests = new QuestBoard('yangpyeong');
+quests.clear();
+quests.accept('Q-M003-04');
+
 const panels = [
   ['capture', new CapturePanel({ store, logger, onStart: () => true, onAbort: () => true, onExport: () => true })],
   ['annotate', new AnnotatePanel({ store, capture, onOpenDataset() {}, onToast() {} })],
-  ['dataset', new DatasetPanel({ store, logger, onOpenEpisode() {}, onExport() {}, onToast() {} })],
+  ['dataset', new DatasetPanel({ store, logger, specs: panelSpecs, campaign, onOpenEpisode() {}, onExport() {}, onToast() {} })],
+  ['coverage', new CoveragePanel({ logger, specs: panelSpecs, campaign, onGoTo() {}, onAssign() {}, onToast() {} })],
+  ['incidents', new IncidentReviewPanel({ logger, reviews: incidentReviews, onOpenEpisode() {} })],
   ['cameras', new CameraPanel({ multicam, logger, store })],
+  ['card', new CardPanel({ sessionCard: () => buildSessionCard(cardCtx), episodeCard: () => buildEpisodeCard(cardCtx.logger.archive[0], cardCtx), onExport() {}, onToast() {} })],
+  ['quests', new QuestPanel({ board: quests, onToast() {}, onGoTo() {} })],
+  ['conditions', new ConditionsPanel({
+    available: true,
+    get: () => ({ preset: 'fog', ko: '안개', en: 'fog', visibility: 42, rainRate: 0.2, wind: 0.6, dust: 0.3, light: 0.5, conditionEvent: { id: 'whiteout', ko: '시야 상실', en: 'WHITEOUT', remaining: 4.2 } }),
+    setPreset: () => true,
+    adjust: () => true,
+    trigger: () => true,
+    clear: () => true,
+    getScenario: () => ({
+      selected: 'visibility',
+      run: { id: 'SCN-DEMO01', profileId: 'visibility', status: 'running' },
+      incident: { id: 'VIS-LOSS-01', acknowledged_s: null, ack_latency_s: null },
+    }),
+    selectScenario: () => true,
+    acknowledgeScenario: () => true,
+  })],
   ['keyboard', new Keyboard3D()],
   ['wrist', new WristMenu({ logger, store, onPick() {} })],
 ];
@@ -196,9 +258,17 @@ for (const [name, p] of panels) {
 
 const empty = new AnnotationStore();
 empty.clear();
+const emptyCardCtx = { ...cardCtx, logger: { archive: [], interval: 1 / 30 } };
+// No posted quest names this site, which is the "no bounties" branch of the panel.
+const emptyQuests = new QuestBoard('none');
+emptyQuests.clear();
 const emptyPanels = [
   ['annotate(empty)', new AnnotatePanel({ store: empty, capture: null, onOpenDataset() {}, onToast() {} })],
-  ['dataset(empty)', new DatasetPanel({ store: empty, logger, onOpenEpisode() {}, onExport() {}, onToast() {} })],
+  ['dataset(empty)', new DatasetPanel({ store: empty, logger: { ...logger, archive: [] }, specs: panelSpecs, onOpenEpisode() {}, onExport() {}, onToast() {} })],
+  ['coverage(empty)', new CoveragePanel({ logger: { archive: [] }, specs: panelSpecs, onGoTo() {} })],
+  ['incidents(empty)', new IncidentReviewPanel({ logger: { archive: [] }, reviews: new IncidentReviewStore({ storage: localStorage, key: 'paint.incident-empty' }), onOpenEpisode() {} })],
+  ['card(empty)', new CardPanel({ sessionCard: () => buildSessionCard(emptyCardCtx), episodeCard: () => null, onExport() {}, onToast() {} })],
+  ['quests(empty)', new QuestPanel({ board: emptyQuests, onToast() {}, onGoTo() {} })],
 ];
 for (const [name, p] of emptyPanels) {
   p.host = host;

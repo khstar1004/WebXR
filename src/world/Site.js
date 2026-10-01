@@ -17,6 +17,7 @@ import BAYS from './pangyo.bays.json';
 
 export const PANGYO = {
   id: 'pangyo',
+  kind: 'building',
   name: '판교 데이터 수집 FAB',
   en: 'PANGYO DATA COLLECTION FAB',
   // Baked by `npm run bake:site`. The source stays out of the repo so the bake
@@ -143,6 +144,17 @@ export class Site {
    * off reads as blocked. Cells outside the mask are blocked too -- that is the
    * edge of the building.
    */
+  /** A building has one floor; the terrain site answers this per point. */
+  groundY() {
+    return this.spec.floorY ?? 0;
+  }
+  slopeAt() {
+    return 0;
+  }
+  surfaceAt() {
+    return 'floor';
+  }
+
   walkable(x, z) {
     const n = this.spec.nav;
     if (!n) return true;

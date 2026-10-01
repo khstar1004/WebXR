@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Engine } from './core/Engine.js';
-import { DesktopControls } from './core/DesktopControls.js';
+import { DesktopControls, slopeFactor } from './core/DesktopControls.js';
+import { tryMove, nearestWalkable, Smoother } from './core/Locomotion.js';
 import { HandSystem } from './core/Hands.js';
 import { InteractionWorld, Knob } from './core/Interactables.js';
 import { Operator } from './core/Operator.js';
@@ -15,7 +16,8 @@ import { loadSurfaces, surfacesReady } from './world/pbr.js';
 import * as props from './world/props.js';
 import { Atmosphere } from './world/Atmosphere.js';
 import { Site, PANGYO } from './world/Site.js';
-import { BRAND } from './config.js';
+import { TerrainSite, YANGPYEONG, drawWeather, conditionSnapshot } from './world/Terrain.js';
+import { BRAND, applyBrand } from './config.js';
 import { Comfort } from './core/Comfort.js';
 import { Teleport } from './core/Teleport.js';
 import { QuestProfile, detectHeadset } from './core/QuestProfile.js';
@@ -25,7 +27,8 @@ import { collectProtected, collectExposed, mergeStatics } from './world/mergeSta
 import { applyMarkings } from './world/Markings.js';
 import { loadEnvironment, chamferEdges, dressMaterials, tuneShadows, ContactShadows } from './world/Realism.js';
 import { TaskEngine } from './tasks/TaskEngine.js';
-import { TASKS } from './tasks/index.js';
+import { TASKS as PANGYO_TASKS } from './tasks/index.js';
+import { FIELD_TASKS } from './tasks/field/index.js';
 import { CaptureViz } from './viz/CaptureViz.js';
 import { SkeletonScope } from './viz/SkeletonScope.js';
 import { DataWall } from './viz/DataWall.js';
@@ -47,15 +50,72 @@ import { AnnotatePanel } from './ui/xr/panels/AnnotatePanel.js';
 import { DatasetPanel } from './ui/xr/panels/DatasetPanel.js';
 import { CameraPanel } from './ui/xr/panels/CameraPanel.js';
 import { SettingsPanel } from './ui/xr/panels/SettingsPanel.js';
+import { CardPanel } from './ui/xr/panels/CardPanel.js';
+import { QuestPanel } from './ui/xr/panels/QuestPanel.js';
+import { ConditionsPanel } from './ui/xr/panels/ConditionsPanel.js';
+import { CoveragePanel } from './ui/xr/panels/CoveragePanel.js';
+import { IncidentReviewPanel } from './ui/xr/panels/IncidentReviewPanel.js';
+import { QuestBoard } from './data/Quests.js';
+import { buildEpisodeCard, buildSessionCard, downloadCard, sessionSettings } from './data/DatasetCard.js';
+import { ScenarioDirector } from './data/ScenarioDirector.js';
+import { CollectionCampaign } from './data/Campaign.js';
+import { IncidentReviewStore } from './data/IncidentReview.js';
+import { classOf, missionOf } from './data/Taxonomy.js';
 import { Panel3D } from './ui/xr/Panel3D.js';
 import { setHighContrast as paintHighContrast } from './ui/xr/ui2d.js';
 import { MultiCam } from './viz/MultiCam.js';
+import { SyntheticCapture } from './viz/SyntheticCapture.js';
 import { AnnotationStore } from './data/Annotations.js';
 import { TUNING, LAYOUT } from './config.js';
 
 /* ================================================================== */
 /* bootstrap                                                           */
 /* ================================================================== */
+
+/* ================================================================== */
+/* which map                                                           */
+/* ================================================================== */
+//
+// Two places to collect in: the captured office at Pangyo and the surveyed
+// training area at Yangpyeong. The choice is the first thing on the boot
+// card, before a byte of either site is fetched -- they are 12 and 9 MB, and
+// nobody should download the one they are not going to stand in. `?site=`
+// on the address skips the card, which is how the smokes and a kiosk pin it.
+
+const SITE_IDS = ['pangyo', 'yangpyeong'];
+
+/** @returns {Promise<'pangyo'|'yangpyeong'|'none'>} */
+function chooseSite() {
+  const q = new URLSearchParams(location.search).get('site');
+  if (q === 'none' || SITE_IDS.includes(q)) return Promise.resolve(q);
+  const el = document.getElementById('boot');
+  const cards = document.querySelectorAll('.map-card');
+  // A page without the chooser markup (a test harness, an embed) boots Pangyo.
+  if (!el || !cards.length) return Promise.resolve('pangyo');
+  el.classList.add('choosing');
+  return new Promise((resolve) => {
+    for (const btn of cards) {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.site;
+        if (!SITE_IDS.includes(id)) return;
+        // A refresh must come back to the same map; the card is not asked twice.
+        setUrl((u) => u.searchParams.set('site', id));
+        el.classList.remove('choosing');
+        resolve(id);
+      });
+    }
+  });
+}
+
+// The field card says what the sky will be doing before anyone commits to it.
+{
+  const w = drawWeather();
+  const el = document.getElementById('mc-weather');
+  if (el) el.textContent = `오늘 기상 · ${w.ko} (${w.en.toUpperCase()})`;
+}
+const siteId = await chooseSite();
+applyBrand(siteId === 'yangpyeong' ? 'yangpyeong' : 'pangyo');
+fillBrand();
 
 const engine = new Engine(document.getElementById('app'));
 // `?tone=agx|neutral|aces` to compare tone curves on the exhibition machine
@@ -110,6 +170,8 @@ const questProfile = new QuestProfile(engine, (p) => {
 // thin out or the shadows go should know it was the frame budget, not a fault.
 questProfile.onLevel = (level, label) => {
   hud.toast(level ? '화질 자동 조정' : '화질 복원', 'info', level ? label.toUpperCase() : 'FULL PROFILE');
+  // The woods step down with it: fewer detailed trees, then no undergrowth.
+  site?.setQuality?.(level);
 };
 
 // The figure you watch in third person: a real Unitree G1, driven by joint
@@ -140,6 +202,8 @@ Operator.load(engine.rig)
 const logger = new ActionLogger(engine, hands);
 const world = new InteractionWorld(engine, hands, logger);
 const hud = new Hud();
+// A field station is a station, not a bay, on the mission board.
+hud.bayLabel = siteId === 'yangpyeong' ? 'STN' : 'BAY';
 const audio = new Audio();
 const panel = new WorldPanel(engine.scene);
 // Every toast also goes out into the room; the copy only draws in a headset,
@@ -149,6 +213,43 @@ const toast3d = new Toast3D(engine);
 const stepCard = new StepCard(engine);
 hud.onToast = (msg, kind, sub) => toast3d.push(msg, kind, sub);
 
+/* ================================================================== */
+/* site branding                                                       */
+/* ================================================================== */
+
+/** Stamp the chosen facility onto the boot card and the HUD plates. */
+function fillBrand() {
+  const set = (id, text) => {
+    const n = document.getElementById(id);
+    if (n) n.textContent = text;
+  };
+  const setHtml = (id, html) => {
+    const n = document.getElementById(id);
+    if (n) n.innerHTML = html;
+  };
+  document.title = BRAND.name;
+  set('boot-tag-text', BRAND.en.replace(/ /g, ' '));
+  set('boot-plate', BRAND.plate);
+  setHtml('boot-h1', `${BRAND.h1[0]}<br><span>${BRAND.h1[1]}</span>`);
+  setHtml('boot-sub', `${BRAND.sub}<br>${BRAND.tagline}`);
+  set('bs-facility', BRAND.name);
+  set('bs-site', BRAND.location);
+  set('bs-line', BRAND.line);
+  const labels = BRAND.site === 'yangpyeong' ? ['임무', '기록', '패키징'] : ['임무', '기록', '판독'];
+  setHtml('boot-brief', BRAND.brief.map((l, i) => `<div class="bb-row"><b>${labels[i]}</b><span>${l}</span></div>`).join(''));
+  set('boot-handling-plate', `${BRAND.short} · ${BRAND.code} / AR-07 · LEROBOT 30 HZ`);
+  set('site-tag-name', BRAND.name);
+  set('site-tag-en', `${BRAND.en} · ${BRAND.code}`);
+  set('ml-board', `${BRAND.short} · MISSION BOARD`);
+}
+
+document.getElementById('boot-remap')?.addEventListener('click', () => {
+  setUrl((u) => {
+    u.searchParams.delete('site');
+    u.searchParams.delete('code');
+  });
+  location.reload();
+});
 // Authored GLBs replace any procedural prop they are listed for; with no
 // manifest present this resolves instantly and the hall builds itself.
 bootStatus.say(bootHasXR ? '헤드셋 감지됨 · 프롭 에셋 받는 중…' : '프롭 에셋 받는 중…');
@@ -161,27 +262,49 @@ await Promise.all([preloadModels(), PBR ? loadSurfaces() : Promise.resolve(0)]);
 
 // The environment is a captured location by default; ?site=none falls back to
 // the procedural hangar, which is still useful for a headset-free kiosk.
-const useSite = new URLSearchParams(location.search).get('site') !== 'none';
+const useSite = siteId !== 'none';
 let site = null;
 if (useSite) {
   try {
-    site = await Site.load(engine, PANGYO, (ev) => {
+    const progress = (ev) => {
       // `lengthComputable` is false when the response is chunked without a
       // Content-Length, which is what a proxy in front of the dev server
       // tends to produce -- fall back to raw bytes so the number still moves.
+      // The terrain site reports build stages rather than bytes.
       const mb = (ev.loaded / 1048576).toFixed(1);
       bootStatus.say(
         ev.lengthComputable && ev.total
-          ? `${BRAND.name} 불러오는 중 ${Math.round((ev.loaded / ev.total) * 100)}% · ${mb} MB`
+          ? `${BRAND.name} 불러오는 중 ${Math.round((ev.loaded / ev.total) * 100)}%${ev.total > 100 ? ` · ${mb} MB` : ''}`
           : `${BRAND.name} 불러오는 중 · ${mb} MB`,
       );
-    });
+    };
+    site =
+      siteId === 'yangpyeong'
+        ? await TerrainSite.load(engine, YANGPYEONG, progress, {
+            // `?veg=0`: the bare hillside, for a headless smoke or a weak GPU.
+            vegetation: new URLSearchParams(location.search).get('veg') !== '0',
+          })
+        : await Site.load(engine, PANGYO, progress);
     site.clearZone();
   } catch (e) {
     console.warn('[site] failed to load, falling back to the procedural hall', e);
     site = null;
   }
 }
+/** The hillside, when the site is one: everything that reads a floor asks it instead. */
+const terrain = site?.spec.kind === 'terrain' ? site : null;
+const groundAt = (x, z) => (site?.groundY ? site.groundY(x, z) : site?.spec.floorY ?? 0);
+if (terrain) {
+  console.info(
+    `[terrain] ${terrain.weather.en} · ${terrain.spec.walkStats.reachable} cells reachable · ` +
+      `${terrain.spec.vegetation?.instances ?? 0} instances`,
+  );
+}
+/** The eight tasks the chosen site stands: field stations, or the office bays. */
+const TASKS = terrain ? FIELD_TASKS : PANGYO_TASKS;
+// Resolve before the factory paints station signage; TaskEngine reuses the
+// same object later for run metadata and evaluation criteria.
+for (const spec of TASKS) spec.mission = missionOf(spec);
 
 const factory = new Factory(engine.scene, TASKS, { site });
 factory.colliders.forEach((c) => world.addCollider(c));
@@ -205,6 +328,7 @@ const teleport = new Teleport(engine, {
   walkable: (x, z) => (walkTest ? walkTest(x, z) : true),
   bounds: () => walkBounds,
   floorY: site ? site.spec.floorY ?? 0 : 0,
+  floorAt: terrain ? groundAt : null,
   onJump: (hand) => {
     comfort.blink(0.22);
     if (hand) hands.pulse(hand, 0.5, 30);
@@ -222,7 +346,8 @@ if (site) {
   // better answer for standing and keeps it. What the rebuild is good for is
   // the second height band: 22 m2 of low passage that a standing body cannot
   // use and a crouched one can.
-  const clearance = (() => {
+  // Only a building has a second height band; a hillside has no headers.
+  const clearance = terrain ? null : (() => {
     try {
       const t0 = performance.now();
       const c = Clearance.build(site.root, site.spec.nav, {
@@ -253,12 +378,27 @@ if (site) {
   // The boom never ducks, so it uses the standing answer -- and the baked mask
   // rather than a raycast through the whole building every frame.
   thirdPerson.setWalkable((x, z) => site.walkable(x, z));
-  engine.rig.position.set(site.spec.spawn[0], 0, site.spec.spawn[1]);
+  if (terrain) {
+    // The floor is a function here. Every mover keeps writing x and z; the
+    // rig's y is settled from the ground under it -- by the desktop controls
+    // on a monitor, by the frame loop in a headset -- and free objects fall
+    // onto the same surface.
+    desktop.setGround(groundAt);
+    thirdPerson.setGround(groundAt);
+    world.groundAt = groundAt;
+  }
+  engine.rig.position.set(site.spec.spawn[0], terrain ? groundAt(site.spec.spawn[0], site.spec.spawn[1]) : 0, site.spec.spawn[1]);
   desktop.yaw = site.spec.spawnYaw ?? 0;
-  engine.scene.fog = null;
+  // Indoors there is no air to see through; outdoors there is 193 m of it
+  // and then the horizon, so the haze the weather brought is what ends the
+  // picture rather than the far plane.
+  engine.scene.fog = terrain
+    ? new THREE.Fog(terrain.lighting.fog.color, terrain.lighting.fog.near, terrain.lighting.fog.far)
+    : null;
   // The sky dome is added below, once the atmosphere exists.
-  engine.camera.far = 120;
+  engine.camera.far = terrain ? 520 : 120;
   engine.camera.updateProjectionMatrix();
+  if (terrain) engine.renderer.toneMappingExposure = terrain.lighting.exposure;
 }
 
 // Wayfinding. Only on a real site: the procedural hall is one room and you can
@@ -269,15 +409,63 @@ const wayfinding = site
       stations: site.spec.stations,
       tasks: TASKS,
       floorY: site.spec.floorY,
+      groundAt: terrain ? groundAt : null,
     })
   : null;
 
 const atmosphere = new Atmosphere(engine);
+let conditionsPanel = null;
 // Office ceilings are 2.6 m; keep the motes under them so they read as dust in
 // the room rather than as weather.
-atmosphere.addDust(420, site ? 2.9 : 0);
-// The office is open to the sky by design, so there has to be a sky.
-if (site) atmosphere.addSky();
+// Not on the hillside: motes drifting over a field read as weather, and the
+// weather there is the site's own business (see Terrain.js).
+if (!terrain) atmosphere.addDust(420, site ? 2.9 : 0);
+// The office is open to the sky by design, so there has to be a sky. The
+// field's sky is coloured by the weather it drew -- and on a clear or
+// overcast day the captured sky below replaces the dome outright.
+if (site) atmosphere.addSky(terrain ? terrain.lighting.sky : undefined);
+let fieldFallbackEnvironment = null;
+let capturedFieldEnvironment = null;
+let capturedFieldSky = null;
+
+/** Apply the field director's authoritative state to every visual consumer. */
+function applyFieldConditions() {
+  if (!terrain) return;
+  const L = terrain.lighting;
+  const w = terrain.weather;
+  const capturedAllowed = !!capturedFieldSky && w.visibility >= 180 && w.dust < 0.2 && w.rainRate < 0.15 && w.preset !== 'night';
+
+  engine.scene.fog ||= new THREE.Fog(L.fog.color, L.fog.near, L.fog.far);
+  engine.scene.fog.color.set(L.fog.color);
+  engine.scene.fog.near = L.fog.near;
+  engine.scene.fog.far = L.fog.far;
+  engine.renderer.toneMappingExposure = L.exposure;
+  engine.scene.environmentIntensity = L.envIntensity;
+  engine.scene.environment = capturedAllowed ? capturedFieldEnvironment : fieldFallbackEnvironment;
+  engine.scene.background = capturedAllowed ? capturedFieldSky : null;
+  engine.scene.backgroundIntensity = (w.preset === 'overcast' ? 0.62 : Math.max(0.25, w.light)) * (L.skyK ?? 1);
+  engine.skyBackground = capturedAllowed ? capturedFieldSky : null;
+  atmosphere.setSky(L.sky);
+  if (atmosphere.sky) atmosphere.sky.visible = !capturedAllowed;
+
+  if (factory.keyLight) {
+    factory.keyLight.color.set(L.sun.color);
+    factory.keyLight.intensity = L.sun.intensity;
+    // The sun's bearing for this date and hour at 양평; followLight carries it.
+    factory.lightOffset?.set(L.sun.dir[0], L.sun.dir[1], L.sun.dir[2]).multiplyScalar(12);
+  }
+  if (factory.hemisphereLight) {
+    factory.hemisphereLight.color.set(L.hemi.sky);
+    factory.hemisphereLight.groundColor.set(L.hemi.ground);
+    factory.hemisphereLight.intensity = L.hemi.intensity;
+  }
+  if (factory.fillLight) {
+    factory.fillLight.color.set(L.hemi.sky);
+    factory.fillLight.intensity = 0.10 + 0.20 * w.light;
+  }
+  audio.style = w.rainRate > 0.08 ? 'rain' : 'field';
+  conditionsPanel?.markDirty();
+}
 // A real interior already has bounced light; the probe only needs to supply
 // specular, and too much of it flattens the office's own shading.
 //
@@ -287,7 +475,35 @@ if (site) atmosphere.addSky();
 // is a captured warehouse, with the procedural room kept as the fallback for
 // when the HDRI has not been fetched (`npm run assets:hdri`).
 const REAL = new URLSearchParams(location.search).get('real') !== '0';
-if (REAL) {
+if (terrain) {
+  // Reflections see the same weather as the sky, including with ?real=0.
+  const skyScene = new THREE.Scene();
+  skyScene.add(atmosphere.sky.clone());
+  const pmrem = new THREE.PMREMGenerator(engine.renderer);
+  fieldFallbackEnvironment = pmrem.fromScene(skyScene, 0.04, 0.1, engine.camera.far).texture;
+  engine.scene.environment = fieldFallbackEnvironment;
+  engine.scene.environmentIntensity = terrain.lighting.envIntensity;
+  pmrem.dispose();
+  // On a clear or overcast day the captured sky replaces both: it is the
+  // picture behind the hills (clouds, a sun, a real horizon) and the probe
+  // every jerrycan reflects. Rain and fog keep the dome, which the weather
+  // colours. The dome-lit probe above stays as the `?real=0` answer and the
+  // fallback if the HDRI has not been fetched.
+  if (REAL) {
+    loadEnvironment(engine, '/hdri/sky_1k.hdr', terrain.lighting.envIntensity, {
+      background: true,
+      backgroundIntensity: terrain.weather.preset === 'overcast' ? 0.62 : 1,
+      rotation: Math.PI * 1.15,
+    })
+      .then((env) => {
+        capturedFieldEnvironment = env;
+        capturedFieldSky = engine.skyBackground;
+        applyFieldConditions();
+      })
+      .catch((e) => console.warn('[realism] no sky HDRI -- keeping the dome', e));
+  }
+  applyFieldConditions();
+} else if (REAL) {
   loadEnvironment(engine, '/hdri/warehouse_1k.hdr', site ? 0.62 : 0.3).catch((e) => {
     console.warn('[realism] no HDRI probe -- falling back to the room probe', e);
     atmosphere.addEnvironment(site ? 0.34 : 0.10);
@@ -333,7 +549,7 @@ let replay = null;
   const [sx, sz] = site ? site.spec.spawn : [LAYOUT.spawn[0], LAYOUT.spawn[2]];
   ReplayRobot.load(
     engine.scene,
-    { x: spot.x, y: site ? site.spec.floorY ?? 0 : 0, z: spot.z, yaw: Math.atan2(-(sx - spot.x), -(sz - spot.z)) },
+    { x: spot.x, y: terrain ? groundAt(spot.x, spot.z) : site ? site.spec.floorY ?? 0 : 0, z: spot.z, yaw: Math.atan2(-(sx - spot.x), -(sz - spot.z)) },
     { world },
   )
     .then((r) => {
@@ -402,12 +618,16 @@ function replayEpisode(id = null, station = null, inPlace = false, follow = fals
   return true;
 }
 
-const tasks = new TaskEngine({ world, logger, factory, hud, audio });
+const tasks = new TaskEngine({ world, logger, factory, hud, audio, site });
 
 // Station props are built into rotated groups, so their world matrices have to
 // be current before any grabbable is re-parented into world space.
 engine.scene.updateMatrixWorld(true);
 TASKS.forEach((spec, i) => tasks.register(spec, factory.stations[i]));
+const scenarioDirector = new ScenarioDirector({ terrain, logger });
+const campaign = new CollectionCampaign({ logger, specs: TASKS, scenarioDirector, siteId });
+tasks.prepareScenario = (entry) => scenarioDirector.prepare(entry);
+tasks.beforeTaskStop = (outcome) => scenarioDirector.finish(outcome, tasks.time);
 // Nomenclature on the issued kit, before the merge folds the crates together.
 console.info(`[markings] ${applyMarkings(engine.scene)} stencils`);
 engine.scene.updateMatrixWorld(true);
@@ -512,7 +732,11 @@ if (REAL) {
   // Screen-space ambient occlusion on the monitor. Never in the headset (see
   // Engine.enablePostFX); `?ao=0` turns it off on a weak desktop GPU.
   if (new URLSearchParams(location.search).get('ao') !== '0') {
-    engine.enablePostFX({ ao: true }).catch((e) => console.warn('[realism] post-processing unavailable', e));
+    // Not on the hillside by default: outdoors the contact darkening AO buys
+    // is worth less than the full-resolution pass it costs, and a laptop GPU
+    // already carrying the woods needs the frame more. `?ao=1` forces it.
+    const wantAo = terrain ? new URLSearchParams(location.search).get('ao') === '1' : true;
+    if (wantAo) engine.enablePostFX({ ao: true }).catch((e) => console.warn('[realism] post-processing unavailable', e));
   }
 }
 
@@ -555,7 +779,79 @@ hud.buildList(TASKS, tasks.records, (spec) => {
 // there is exactly one console to maintain and it looks identical in both.
 
 const annotations = new AnnotationStore();
+const incidentReviews = new IncidentReviewStore();
 logger.annotate = (id) => annotations.metaFor(id);
+logger.incidentReviewFor = (id) => incidentReviews.exportEpisode(id);
+logger.incidentReviewSummary = (episodes) => incidentReviews.summary(episodes);
+
+/* ---- the card and the board ---------------------------------------- */
+//
+// Every episode is packaged as a 전술 행동 데이터셋 카드 as it is filed --
+// terrain, weather, load, fatigue, sensors, outcome -- and offered to the
+// bounties this squad has accepted. The card is what the Pangyo centre
+// reads; the board is why the squad is out here.
+const session = sessionSettings(new URLSearchParams(location.search));
+const quests = new QuestBoard(siteId === 'none' ? 'pangyo' : siteId);
+const specOf = (taskId) => TASKS.find((t) => t.id === taskId) || null;
+const cardContext = () => ({
+  site,
+  siteId,
+  weather: terrain?.weather || null,
+  engine,
+  hands,
+  logger,
+  annotations,
+  incidentReviews,
+  campaign,
+  session,
+  specOf,
+  stationOf: (taskId) => {
+    const st = factory.stations.find((s) => s.spec.id === taskId);
+    return st ? { x: st.position.x, z: st.position.z } : null;
+  },
+  specs: TASKS,
+});
+logger.cardFor = (ep) => buildEpisodeCard(ep, cardContext());
+logger.sessionCard = () => buildSessionCard(cardContext());
+// ...and on the hillside, the ground under every frame.
+if (terrain) logger.terrainAt = (x, z) => terrain.terrainAt(x, z);
+if (terrain?.analysis) logger.fieldAt = (x, z) => terrain.fieldAt(x, z);
+// `?layer=mob:UGV` (or comms, mob:QUADRUPED...) opens on an analysis overlay.
+if (terrain?.analysis) {
+  const want = new URLSearchParams(location.search).get('layer');
+  if (want) terrain.setLayer(want);
+}
+if (terrain) {
+  logger.environmentAt = () => ({
+    ...conditionSnapshot(terrain.weather),
+    ...terrain.sunSnapshot(),
+    event_remaining_s: terrain.conditionEvent ? Math.round(terrain.conditionEvent.remaining * 10) / 10 : null,
+  });
+  terrain.onConditionsChange = (snapshot, change) => {
+    applyFieldConditions();
+    logger.event('environment_change', { ...snapshot, ...terrain.sunSnapshot(), ...change });
+    const event = terrain.conditionEvent;
+    hud.toast(
+      event ? `상황 주입 · ${event.ko}` : `환경 변경 · ${terrain.weather.ko}`,
+      event ? 'warn' : 'info',
+      `${Math.round(terrain.weather.visibility)} M VIS · RECORDED`,
+    );
+  };
+}
+/** Stamp the class onto every episode header as it opens. */
+{
+  const start0 = logger.start.bind(logger);
+  logger.start = (taskId, title, variant) => {
+    start0(taskId, title, variant);
+    if (logger.episode) {
+      logger.episode.taxonomy = classOf(specOf(taskId)) || classOf(taskId);
+      logger.episode.mission = logger.episode.mission || missionOf(specOf(taskId)) || missionOf(taskId);
+      logger.episode.site = siteId;
+      logger.episode.weather = terrain?.weather?.id || 'indoor';
+      logger.episode.unit = session.unit;
+    }
+  };
+}
 
 const spatial = new SpatialUI(engine, hands, {
   audio,
@@ -566,6 +862,35 @@ const spatial = new SpatialUI(engine, hands, {
 
 // The camera rig must not film the console, or the feeds recurse.
 const multicam = new MultiCam(engine, hands, { hide: [spatial.root] });
+// On the field: RGB + metric depth + semantic/instance labels off the twin (Z).
+const synthetic = terrain
+  ? new SyntheticCapture(engine, {
+      terrain,
+      world,
+      factory,
+      replay: () => replay,
+      hide: [spatial.root],
+      context: () => {
+        const head = engine.headPosition(new THREE.Vector3());
+        return {
+          environment: logger.environmentAt?.() ?? null,
+          ground: terrain.analysisAt(head.x, head.z),
+          episode: logger.episode?.id ?? null,
+          task: logger.episode?.task ?? null,
+          recording: !!logger.recording,
+        };
+      },
+    })
+  : null;
+// `?synth=2&synthRig=quadruped`: a sample every 2 s of every recorded episode,
+// from a body camera at the platform's height. Off in a headset unless
+// `synthXR=1` -- three GPU readbacks would land on a frame the eyes are waiting for.
+if (synthetic) {
+  const q = new URLSearchParams(location.search);
+  synthetic.every = Math.max(0, Number(q.get('synth')) || 0);
+  if (q.get('synthRig')) synthetic.rig = q.get('synthRig');
+  synthetic.allowXR = q.get('synthXR') === '1';
+}
 
 // Where each window parks the first time it is opened.
 const SLOT = {
@@ -574,12 +899,15 @@ const SLOT = {
   annotate: { angle: 0, dist: 1.42, dy: -0.06 },
   dataset: { angle: 0.74, dist: 1.24, dy: -0.04 },
   cameras: { angle: 0, dist: 1.62, dy: 0.54 },
+  conditions: { angle: -0.16, dist: 1.35, dy: 0.08 },
 };
 
 function exportDataset() {
+  // The synthetic set goes out with the episodes it was captured during.
+  const synth = synthetic?.downloadSet() || 0;
   if (logger.download()) {
     const { written, excluded } = logger.lastExport;
-    hud.toast('데이터셋 저장됨', 'info', `${written} EPISODES · JSONL${excluded ? ` · ${excluded} EXCLUDED (QC X)` : ''}`);
+    hud.toast('데이터셋 저장됨', 'info', `${written} EPISODES · JSONL${excluded ? ` · ${excluded} EXCLUDED (QC X)` : ''}${synth ? ` · ${synth} SYNTHETIC` : ''}`);
   } else if (logger.archive.length) {
     hud.toast('내보낼 에피소드가 없습니다', 'warn', '모든 기록이 QC X · 너무 짧거나 손 추적 없음');
   } else {
@@ -626,6 +954,8 @@ const annotatePanel = new AnnotatePanel({
 const datasetPanel = new DatasetPanel({
   store: annotations,
   logger,
+  specs: TASKS,
+  campaign,
   onOpenEpisode: (id) => {
     const a = annotations.get(id);
     if (!a) return;
@@ -636,7 +966,50 @@ const datasetPanel = new DatasetPanel({
   onReplay: (id) => replayEpisode(id),
   onToast: (m, k, s) => hud.toast(m, k, s),
 });
-const cameraPanel = new CameraPanel({ multicam, logger, store: annotations });
+const SYNTH_MODES = [
+  { every: 0, rig: 'eye', label: '자동 OFF' },
+  { every: 2, rig: 'eye', label: '자동 2s · 시점' },
+  { every: 2, rig: 'quadruped', label: '자동 2s · 사족' },
+  { every: 2, rig: 'humanoid', label: '자동 2s · 휴머노이드' },
+];
+const cameraPanel = new CameraPanel({
+  multicam,
+  logger,
+  store: annotations,
+  onSynthetic: synthetic ? () => saveSynthetic() : null,
+  synthAuto: synthetic
+    ? {
+        label: () => (SYNTH_MODES.find((m) => m.every === synthetic.every && m.rig === synthetic.rig) || { label: `자동 ${synthetic.every}s · ${synthetic.rig}` }).label,
+        cycle: () => {
+          const i = SYNTH_MODES.findIndex((m) => m.every === synthetic.every && m.rig === synthetic.rig);
+          const m = SYNTH_MODES[(i + 1) % SYNTH_MODES.length];
+          synthetic.every = m.every;
+          synthetic.rig = m.rig;
+          hud.toast(`합성 자동 수집 · ${m.label}`, 'info', m.every ? `EVERY ${m.every} S WHILE RECORDING · ${m.rig.toUpperCase()}` : 'OFF');
+          return true;
+        },
+      }
+    : null,
+});
+const cardPanel = new CardPanel({
+  sessionCard: () => buildSessionCard(cardContext()),
+  episodeCard: () => {
+    const ep = logger.archive.at(-1);
+    return ep ? buildEpisodeCard(ep, cardContext()) : null;
+  },
+  onExport: (card) => downloadCard(card, card.kind === 'episode' ? 'episode-card' : 'dataset-card'),
+  onToast: (m, k, s) => hud.toast(m, k, s),
+});
+const questPanel = new QuestPanel({
+  board: quests,
+  onToast: (m, k, s) => hud.toast(m, k, s),
+  onGoTo: (taskId) => {
+    const st = factory.stations.find((s) => s.spec.id === taskId);
+    if (st) goToStation(st);
+  },
+});
+quests.on(() => hud.buildQuests(quests.list));
+hud.buildQuests(quests.list);
 // 보기 · 접근성: the things a visitor may need before anything else works
 // for them, in one window, from inside the headset.
 const settingsPanel = new SettingsPanel({
@@ -666,6 +1039,70 @@ const settingsPanel = new SettingsPanel({
     }
   },
 });
+const coveragePanel = new CoveragePanel({
+  logger,
+  specs: TASKS,
+  campaign,
+  onGoTo: (taskId) => {
+    const st = factory.stations.find((s) => s.spec.id === taskId);
+    if (st) goToStation(st);
+  },
+  onAssign: (assignment) => {
+    const st = factory.stations.find((s) => s.spec.id === assignment.taskId);
+    if (st) goToStation(st);
+  },
+  onToast: (m, k, s) => hud.toast(m, k, s),
+});
+const incidentPanel = new IncidentReviewPanel({
+  logger,
+  reviews: incidentReviews,
+  onOpenEpisode: (id) => {
+    const ep = logger.archive.find((x) => x.id === id);
+    if (!ep) return;
+    const ann = annotations.get(id) || annotations.attach(ep, specOf(ep.task));
+    annotatePanel.setEpisode(ann, { play: false });
+    openPanel('annotate', true);
+  },
+});
+conditionsPanel = new ConditionsPanel({
+  available: !!terrain,
+  get: () => terrain ? { ...terrain.weather, conditionEvent: terrain.conditionEvent } : {},
+  setPreset: (id) => {
+    if (!terrain) return false;
+    terrain.clearConditionEvent('operator');
+    terrain.setConditions(id, { source: 'operator', reason: `preset:${id}` });
+    return true;
+  },
+  adjust: (key, dir) => {
+    if (!terrain) return false;
+    const step = key === 'visibility' ? 25 : 0.1;
+    const patch = { [key]: (terrain.weather[key] || 0) + dir * step };
+    if (key === 'rainRate') {
+      patch.rain = patch.rainRate > 0.01 ? 1 : 0;
+      patch.wet = Math.max(terrain.weather.wet, patch.rainRate);
+    }
+    terrain.setConditions(patch, { source: 'operator', reason: `adjust:${key}` });
+    return true;
+  },
+  trigger: (id) => terrain?.triggerConditionEvent(id) || false,
+  clear: () => terrain?.clearConditionEvent('operator') || false,
+  getSun: () => terrain ? { ...terrain.sunSnapshot(), ko: terrain.daylightKo } : null,
+  setClock: (minute) => {
+    if (!terrain) return false;
+    terrain.setClock({ minute }, { source: 'operator' });
+    return true;
+  },
+  getLayer: () => terrain?.layer?.id ?? null,
+  setLayer: (id) => {
+    if (!terrain?.analysis) return false;
+    const layer = terrain.setLayer(id);
+    logger.event('analysis_layer', { layer: layer?.id ?? null });
+    return true;
+  },
+  getScenario: () => scenarioDirector.state,
+  selectScenario: (id) => scenarioDirector.select(id),
+  acknowledgeScenario: () => scenarioDirector.acknowledge('continue', tasks.time),
+});
 const wristMenu = new WristMenu({
   logger,
   store: annotations,
@@ -688,9 +1125,13 @@ const wristMenu = new WristMenu({
   },
 });
 
-for (const p of [capturePanel, annotatePanel, datasetPanel, cameraPanel, settingsPanel, keyboard, wristMenu]) {
+for (const p of [capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu]) {
   spatial.add(p);
 }
+SLOT.card = { angle: 0.74, dist: 1.3, dy: 0.02 };
+SLOT.quests = { angle: -0.74, dist: 1.3, dy: 0.02 };
+SLOT.coverage = { angle: 0.38, dist: 1.34, dy: 0.06 };
+SLOT.incidents = { angle: -0.38, dist: 1.36, dy: 0.06 };
 // The windows are painted at a fraction of their design resolution in a
 // headset (`panelPx` in the profile): the profile's own listener runs first,
 // so `active` is already the headset's by the time this reads it.
@@ -706,7 +1147,7 @@ spatial.onKeyTargetChange = (target) => {
   keyboard.pinned = true;
 };
 
-/** Toggle one of the console windows, parking it if it has never been moved. */
+/** Toggle one of the console windows, parking a newly opened one in the current view. */
 function openPanel(id, forceOpen = false, slot = null) {
   const p = spatial.get(id);
   if (!p) return false;
@@ -729,7 +1170,13 @@ function openPanel(id, forceOpen = false, slot = null) {
     }
   }
   if (!p.visible) p.open();
-  if (!p.pinned) spatial.place(p, slot || SLOT[id] || { dist: 1.3 });
+  // A user-dragged window is allowed to stay room-anchored, unless that old
+  // position is now behind the operator. Opening a panel should always put a
+  // readable surface in the current view, then leave it anchored there.
+  const pose = slot || SLOT[id] || { dist: 1.3 };
+  if (slot || !p.pinned || !spatial.isReadable(p)) {
+    spatial.place(p, pose);
+  }
   return true;
 }
 
@@ -800,6 +1247,21 @@ tasks.onEpisode = (ep, spec) => {
   hud.toast('라벨링 대기', 'info', `${ann.segments.length} SEGMENTS PROPOSED`);
   // ...and the lobby humanoid lights up: there is a new run to play back.
   replay?.setIdle(logger.archive.length, true);
+  coveragePanel.markDirty();
+  incidentPanel.markDirty();
+  // The card is on the episode already; now the bounties it counts toward.
+  for (const m of quests.match(ep, { weather: terrain?.weather?.id || null })) {
+    if (m.completed) {
+      hud.toast(`소요 공고 완료 · ${m.quest.id}`, 'ok', `보상 ${m.reward.mileage} 마일리지${m.reward.leave ? ` · ${m.reward.leave}` : ''}`);
+      audio.play('complete');
+    } else {
+      const rec = m.needRecovered ? ` · 복구 ${m.recovered}/${m.needRecovered}` : '';
+      hud.toast(`퀘스트 진행 ${m.count}/${m.quest.target}${rec}`, 'info', `${m.quest.id} · ${m.quest.title}`);
+    }
+  }
+  if (ep.clean?.spans?.length) {
+    hud.toast(`자동 정제 · ${ep.clean.spans.length}구간 제외`, 'warn', `${Math.round(ep.clean.keptFrac * 100)}% 보존 · ${Object.entries(ep.clean.counts).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(' · ')}`);
+  }
 };
 
 // The bay's signage shows the result. It is the only place a headset can read
@@ -834,6 +1296,9 @@ const HEADSET = detectHeadset() !== 'desktop';
 let sessionCode = /^\d{5}$/.test(query.get('code') || '') ? query.get('code') : null;
 const party = new Party({
   room: (query.get('room') || 'main').slice(0, 40),
+  // The map is part of the room: two operators in "main" on different maps
+  // would share a hall only one of them can see.
+  suffix: siteId === 'yangpyeong' ? '@yp' : '',
   name: (query.get('name') || `OP-${Math.floor(10 + Math.random() * 90)}`).slice(0, 24),
   // A standalone headset not yet in VR says so, so the monitor's card can
   // read "headset in, waiting for the visor" instead of counting a desktop.
@@ -849,6 +1314,15 @@ const voice = new Voice({
   toast: (m, k, s) => hud.toast(m, k, s),
 });
 const net = new Multiplayer({ engine, hands, world, tasks, factory, panel, hud, party, voice });
+// Multiplayer contributes helper-hand evidence. Preserve it and add the
+// completed scenario response report before ActionLogger closes the episode.
+{
+  const runExtra = tasks.runExtra;
+  tasks.runExtra = () => ({
+    ...(runExtra?.() || {}),
+    scenarioReport: scenarioDirector.report(),
+  });
+}
 // The monitor next to the headset: same room, no hands, the picture drawn
 // from whoever is wearing the visor. `?spectate=1` opens straight into it.
 const spectator = new Spectator({ engine, net, hands, desktop, hud });
@@ -882,6 +1356,7 @@ const monitorBridge = new MonitorBridge({
   net,
   spectator,
   name: (query.get('name') || '').slice(0, 24),
+  site: siteId,
 });
 monitorBridge.start();
 
@@ -1625,6 +2100,9 @@ desktop.on('keypress', (code) => {
     case 'KeyC':
       openPanel('capture');
       break;
+    case 'KeyY':
+      openPanel('conditions');
+      break;
     case 'KeyL':
       openPanel('annotate');
       break;
@@ -1633,6 +2111,12 @@ desktop.on('keypress', (code) => {
       break;
     case 'KeyN':
       openPanel('cameras');
+      break;
+    case 'KeyO':
+      openPanel('quests');
+      break;
+    case 'KeyF':
+      openPanel('card');
       break;
     case 'KeyH':
       spatial.recenter();
@@ -1644,6 +2128,18 @@ desktop.on('keypress', (code) => {
     case 'KeyJ':
       replayEpisode();
       break;
+    case 'KeyZ':
+      saveSynthetic();
+      break;
+    case 'KeyX': {
+      // The twin's analysis over the hillside: mobility per platform, then
+      // radio coverage to the relay, then the photograph alone.
+      if (!terrain?.analysis) break;
+      const layer = terrain.cycleLayer();
+      logger.event('analysis_layer', { layer: layer?.id ?? null });
+      hud.toast(layer ? layer.ko : '분석 레이어 끔', 'info', layer ? `${layer.en} · X` : 'ORTHOPHOTO · X');
+      break;
+    }
     case 'KeyK': {
       const on = scope.toggle();
       hud.toast(
@@ -1655,6 +2151,15 @@ desktop.on('keypress', (code) => {
     }
   }
 });
+
+/** One synthetic perception sample from the operator's eye, as a file (Z / camera panel). */
+function saveSynthetic() {
+  if (!synthetic) return false;
+  const meta = synthetic.download();
+  logger.event('synthetic_frame', { id: meta.id, pose: meta.camera.position, classes: meta.semantic.histogram, instances: meta.instance.visible_ids });
+  hud.toast('합성 데이터 프레임 저장', 'info', `RGB · DEPTH · SEMANTIC · INSTANCE · ${meta.instance.visible_ids} OBJ`);
+  return true;
+}
 
 /**
  * Third person is a desktop-only view: in a headset you are already inside the
@@ -1775,6 +2280,8 @@ function snapTurn(angle) {
   if (turning) hands.pulse(turning, 0.3, 20);
 }
 
+/** The eased stick velocity; see core/Locomotion.js. */
+const xrVel = new Smoother({ attack: 0.11, release: 0.07 });
 const _moveQ = new THREE.Quaternion();
 const _moveF = new THREE.Vector3();
 const _moveR = new THREE.Vector3();
@@ -1867,54 +2374,54 @@ function xrLocomotion(dt) {
     }
   }
 
+  // What the stick asks for, eased the way the desktop walk is: a step that
+  // starts and stops over a few frames. With the stick centred the velocity
+  // decays to nothing and the loop below simply does not move.
   if (move) {
     engine.camera.getWorldQuaternion(_moveQ);
     const fwd = _moveF.set(0, 0, -1).applyQuaternion(_moveQ).setY(0).normalize();
     const right = _moveR.set(1, 0, 0).applyQuaternion(_moveQ).setY(0).normalize();
-    const v = _moveV.set(0, 0, 0)
-      .addScaledVector(fwd, -move[1])
-      .addScaledVector(right, move[0]);
-    if (v.lengthSq() > 1e-6) {
-      // |v| is the stick deflection, so this is already the speed.
-      const step = TUNING.walkSpeed * 0.8 * dt;
-      const p = engine.rig.position;
-      const px = p.x;
-      const pz = p.z;
+    _moveV.set(0, 0, 0).addScaledVector(fwd, -move[1]).addScaledVector(right, move[0]).multiplyScalar(TUNING.walkSpeed * 0.8);
+  } else _moveV.set(0, 0, 0);
+  const [vx, vz] = xrVel.update(dt, _moveV.x, _moveV.z);
+  if (Math.hypot(vx, vz) > 0.02) {
+    const p = engine.rig.position;
+    // the same grade rule the desktop walk follows: a climb is a climb
+    const grade = slopeFactor(terrain ? groundAt : null, p.x, p.z, vx, vz);
 
-      // Same rule the desktop walk uses: try each axis on its own so a diagonal
-      // into a wall slides along it instead of stopping dead.
-      //
-      // This used to clamp to `LAYOUT.hallW/hallD` -- the *procedural hangar's*
-      // 34 x 26 m box, centred on the origin -- and consult no walk mask at
-      // all. In the office that is wrong twice over: you walked through every
-      // partition, and the box does not even cover the building (40.4 x 20.8 m,
-      // nowhere near origin-centred), so the western bays sat outside it.
-      // Test where the *head* would end up, not the rig origin.
-      //
-      // In a headset those are different points: the operator can physically
-      // walk a metre across their guardian without the rig moving at all, so a
-      // mask sampled at the rig would clear a doorway the person is nowhere
-      // near -- or stop them dead in open floor. Offset by the roomscale
-      // displacement and test the body.
-      const ok = walkTest;
-      const head = engine.headPosition(_walkHead);
-      const offX = head.x - p.x;
-      const offZ = head.z - p.z;
-      const nx = px + v.x * step;
-      const nz = pz + v.z * step;
-      p.x = !ok || ok(nx + offX, pz + offZ) ? nx : px;
-      p.z = !ok || ok(p.x + offX, nz + offZ) ? nz : pz;
-
-      // The rectangle is the last resort, and it too is about the body.
-      const b = walkBounds;
-      p.x = THREE.MathUtils.clamp(p.x, b.x0 - offX, b.x1 - offX);
-      p.z = THREE.MathUtils.clamp(p.z, b.z0 - offZ, b.z1 - offZ);
-
-      // Comfort vignette: stick locomotion is the single biggest source of
-      // sickness for a first-time visitor, and an exhibition queue is nothing
-      // but first-time visitors. It opens back up the moment they stop.
-      comfort.setMoving(true);
+    // Test where the *head* would end up, not the rig origin.
+    //
+    // In a headset those are different points: the operator can physically
+    // walk a metre across their guardian without the rig moving at all, so a
+    // mask sampled at the rig would clear a doorway the person is nowhere
+    // near -- or stop them dead in open floor. Offset by the roomscale
+    // displacement and test the body. `tryMove` slides along a wall and
+    // deflects round a trunk; `nearestWalkable` steps the body out of a cell
+    // it should never have been in (a reload, a guardian walk into a tent).
+    const head = engine.headPosition(_walkHead);
+    const offX = head.x - p.x;
+    const offZ = head.z - p.z;
+    const bodyOk = walkTest ? (x, z) => walkTest(x + offX, z + offZ) : null;
+    if (bodyOk && !bodyOk(p.x, p.z)) {
+      const out = nearestWalkable(bodyOk, p.x, p.z, 3, 0.25);
+      if (out) {
+        p.x = out.x;
+        p.z = out.z;
+      }
     }
+    const m = tryMove(bodyOk, p.x, p.z, vx * dt * grade, vz * dt * grade);
+    p.x = m.x;
+    p.z = m.z;
+
+    // The rectangle is the last resort, and it too is about the body.
+    const b = walkBounds;
+    p.x = THREE.MathUtils.clamp(p.x, b.x0 - offX, b.x1 - offX);
+    p.z = THREE.MathUtils.clamp(p.z, b.z0 - offZ, b.z1 - offZ);
+
+    // Comfort vignette: stick locomotion is the single biggest source of
+    // sickness for a first-time visitor, and an exhibition queue is nothing
+    // but first-time visitors. It opens back up the moment they stop.
+    comfort.setMoving(true);
   }
 }
 
@@ -1959,6 +2466,9 @@ const _rotE = new THREE.Euler(0, 0, 0, 'YXZ');
 let armedStation = null;
 let _stridePos = null;
 let _stride = 0;
+let fieldReadT = 0;
+/** The eased rig height in a headset; null until the first frame. */
+let xrRigY = null;
 // How long the operator has been on the same step, for the nudge below.
 const STALL_S = 30;
 let stepKey = '';
@@ -1969,8 +2479,14 @@ engine.add((dt, t) => {
   if (engine.mode === 'xr') {
     xrLocomotion(dt);
     // The eye-height adjustment, as a floor offset. Everything else that moves
-    // the rig writes x and z and leaves y at 0, so it is reasserted here.
-    engine.rig.position.y = view.eyeOffset;
+    // the rig writes x and z and leaves y at 0, so it is reasserted here --
+    // on top of the ground under the head, on a hillside.
+    // ...eased over a few frames on the hillside, so a step across the lip of
+    // a pad is a step and not a jolt; a teleport still lands in one go.
+    const wantY = view.eyeOffset + (terrain ? groundAt(engine.headPosition(_walkHead).x, _walkHead.z) : 0);
+    if (!terrain || xrRigY === null || Math.abs(wantY - xrRigY) > 0.6) xrRigY = wantY;
+    else xrRigY += (wantY - xrRigY) * Math.min(1, dt * 14);
+    engine.rig.position.y = xrRigY;
   }
   else desktop.update(dt);
   // Footsteps on the monitor: one soft thud per stride, the ear's proof that
@@ -1982,7 +2498,9 @@ engine.add((dt, t) => {
     _stridePos.copy(engine.rig.position);
     if (_stride > 0.66) {
       _stride = 0;
-      audio.play('footstep');
+      // The ground names the sound: gravel on the track, litter on the
+      // hillside, a wet squelch in the rain. Indoors, the floor as before.
+      audio.play(terrain ? `footstep_${terrain.surfaceAt(engine.rig.position.x, engine.rig.position.z)}` : 'footstep');
     }
   }
 
@@ -2078,19 +2596,16 @@ engine.add((dt, t) => {
   if (robotHasIt && replay.playing.follow) replay.seek(capture.replayTime);
   if (capture.replaying) capture.ghost.visible = !(robotHasIt && !replay.playing.inPlace);
   replay?.update(dt);
-  if (replay && (replay._resW !== innerWidth || replay._resH !== innerHeight)) {
-    replay._resW = innerWidth;
-    replay._resH = innerHeight;
-    replay.setResolution(innerWidth, innerHeight);
-  }
 
   world.update(dt);
   tasks.update(dt);
+  scenarioDirector.update(dt, tasks);
   logger.update(dt);
   factory.update(dt, t);
   factory.followShadow(engine.headPosition(_head));
   atmosphere.update(dt);
-  contactShadows?.update(site ? site.spec.floorY ?? 0 : 0);
+  site?.update?.(dt, _head);
+  contactShadows?.update(site ? site.spec.floorY ?? 0 : 0, terrain ? groundAt : null);
   capture.update(dt);
   scope.update(dt);
   // The guardian is often bigger than the aisle. Someone who walks -- with
@@ -2101,7 +2616,10 @@ engine.add((dt, t) => {
   if (engine.mode === 'xr' && walkTest) {
     const hp = engine.headPosition(_head);
     const inWall = !walkTest(hp.x, hp.z);
-    comfort.setBlocked(inWall);
+    // Indoors the tunnel closes hard: the head is inside plasterboard. On the
+    // hillside a "wall" is a trunk or a tent wall a step away, and blacking
+    // the visor out for brushing past a tree is worse than the tree.
+    comfort.setBlocked(inWall && !terrain);
     if (inWall) {
       wallSince += dt;
       if (wallSince > 0.6 && !wallWarned) {
@@ -2154,6 +2672,7 @@ engine.add((dt, t) => {
   } else stepCard.set(null);
   stepCard.update(dt);
   multicam.update(dt);
+  if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) synthetic.update(dt, logger);
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
     ...logger.totals,
@@ -2174,6 +2693,13 @@ engine.add((dt, t) => {
   // working is always kept.
   engine.headPosition(_head);
   factory.followLight(_head);
+  if (terrain) {
+    // followLight centres the indoor shadow box at zero; lift it onto the hill.
+    const y = groundAt(_head.x, _head.z);
+    factory.keyLight.target.position.y = y;
+    factory.keyLight.position.y = y + factory.lightOffset.y;
+    factory.keyLight.target.updateMatrixWorld();
+  }
 
   // Send the visitor to the first bay they have not cleared. Numbering follows
   // the solved tour, so "the next one" is also the nearest one worth walking to
@@ -2245,6 +2771,10 @@ engine.add((dt, t) => {
 
     if (hud.listOpen || hud.resultOpen) hud.setPrompt('');
     else if (spectator.enabled) hud.setPrompt(spectator.promptHtml());
+    // The pointer lock lapses on Esc, on a tab switch, on a dev-server
+    // reload: the keys do nothing until the canvas is clicked again, and the
+    // strip has to say so or the hall reads as frozen.
+    else if (!desktop.locked) hud.setPrompt(`<kbd>클릭</kbd> 화면을 클릭하면 조작이 시작됩니다 &nbsp;·&nbsp; 마우스 잠금 해제 상태`);
     else if (tasks.active) {
       hud.setPrompt(
         `<kbd>Q</kbd>중단 &nbsp; <kbd>R</kbd>+마우스 회전 &nbsp; <kbd>휠</kbd>거리 &nbsp; <kbd>Ctrl</kbd>앉기 &nbsp; <kbd>V</kbd>시점 &nbsp; <kbd>Tab</kbd>목록`,
@@ -2255,7 +2785,22 @@ engine.add((dt, t) => {
       );
     } else {
       hud.setPrompt(
-        `<kbd>WASD</kbd> 이동 &nbsp; <kbd>Tab</kbd> 임무 목록 &nbsp; <kbd>C</kbd> 수집 &nbsp; <kbd>L</kbd> 라벨링 &nbsp; <kbd>B</kbd> 데이터셋 &nbsp; <kbd>N</kbd> 카메라 &nbsp; <kbd>H</kbd> 창 정리`,
+        `<kbd>WASD</kbd> 이동 &nbsp; <kbd>Tab</kbd> 임무 목록 &nbsp; <kbd>C</kbd> 수집 &nbsp; <kbd>Y</kbd> 환경 &nbsp; <kbd>L</kbd> 라벨링 &nbsp; <kbd>B</kbd> 데이터셋 &nbsp; <kbd>N</kbd> 카메라 &nbsp; <kbd>H</kbd> 창 정리`,
+      );
+    }
+  }
+
+  // The ground under the operator, on the facility plate: what the card
+  // will say about this spot, read live.
+  if (terrain) {
+    fieldReadT += dt;
+    if (fieldReadT > 0.25) {
+      fieldReadT = 0;
+      const hp = engine.headPosition(_head);
+      const s = terrain.surfaceAt(hp.x, hp.z);
+      hud.setField(
+        `고도 ${terrain.groundY(hp.x, hp.z).toFixed(1)} m · 경사 ${Math.round(terrain.slopeAt(hp.x, hp.z) * 57.3)}° · ` +
+          `노면 ${s === 'road' ? '도로' : s === 'mud' ? '진흙' : '야지'} · ${terrain.weather.ko} · 시정 ${Math.round(terrain.weather.visibility)} m${terrain.conditionEvent ? ` · ${terrain.conditionEvent.ko}` : ''}`,
       );
     }
   }
@@ -2314,6 +2859,15 @@ const vrStatus = document.getElementById('vr-status');
 const btnSpectate = document.getElementById('btn-spectate');
 const spectateStatus = document.getElementById('spectate-status');
 
+// Every program the first frame would compile -- the terrain with its detail
+// maps, a wind shader per canopy material, the shadow variants -- is compiled
+// now, while the boot card is still up. Left to the first frame it was a
+// 0.6-1.1 s stall on a desktop GPU the moment the hall appeared, during
+// which the first key presses went nowhere and the mouse felt stuck.
+const shadersReady = engine.renderer.compileAsync
+  ? engine.renderer.compileAsync(engine.scene, engine.camera).catch((e) => console.warn('[realism] precompile skipped', e))
+  : Promise.resolve();
+
 engine.supportsVR().then((ok) => {
   // Assets are in by the time this runs, so the download narration above is
   // finished with; this is the line the operator acts on.
@@ -2362,6 +2916,9 @@ function enterHall(withConsole = true) {
   boot.classList.add('hidden');
   hud.show();
   audio.resume();
+  // If the precompile is still running the first frame will wait on it; say so
+  // rather than showing a frozen picture.
+  shadersReady.then?.(() => {}, () => {});
   // Inside the click: the audio graph needs a gesture, and so does the mic.
   voice.resume();
   if (bootVoice?.checked && partyOn) voice.enable();
@@ -2369,7 +2926,14 @@ function enterHall(withConsole = true) {
   // The console comes up with the room: the first thing a visitor sees is the
   // rig looking at itself through its own cameras.
   if (!withConsole) return;
-  hud.toast(`${BRAND.name} 입장`, 'info', `${BRAND.en} · ${site ? '8 BAYS · PANGYO 1F' : 'FALLBACK HANGAR'}`);
+  hud.toast(`${BRAND.name} 입장`, 'info', `${BRAND.en} · ${site ? BRAND.where : 'FALLBACK HANGAR'}`);
+  if (terrain) {
+    hud.toast(`기상 ${terrain.weather.ko}`, 'info', `WEATHER · ${terrain.weather.en.toUpperCase()} · 카드에 기록됩니다`);
+    // Wind in the trees, rain on the tarp: the field has a sound the office
+    // does not, and it is the cheapest thing that says "outside".
+    audio.style = terrain.weather.rain ? 'rain' : 'field';
+    audio.ambient(true);
+  }
   openPanel('capture', true);
   openPanel('cameras', true);
   spatial.recenter();
@@ -2694,8 +3258,8 @@ engine.on('modechange', (m) => {
 // Expose a handle for the exhibition operator / debugging.
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
-  atmosphere, site, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, openPanel,
+  atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
+  spatial, annotations, multicam, synthetic, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,
@@ -2715,7 +3279,9 @@ window.AAF = {
     setTest(fn) { walkTest = fn; },
     get bounds() { return walkBounds; },
   },
-  panels: { capturePanel, annotatePanel, datasetPanel, cameraPanel, settingsPanel, keyboard, wristMenu },
+  panels: { capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu },
+  // The packaging layer: cards, the bounty board, the session's identity.
+  quests, session, cards: { session: () => buildSessionCard(cardContext()), episode: (ep) => buildEpisodeCard(ep, cardContext()) },
 };
 
 // `?smoke=xr` runs the headset smoke test on boot and leaves its verdict in

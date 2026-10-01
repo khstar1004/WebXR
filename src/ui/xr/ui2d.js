@@ -15,53 +15,51 @@
  */
 
 /**
- * Palette: field equipment, not consumer glass.
+ * Palette: one light frosted-glass system for spatial windows.
  *
- * The console is mounted on a robot that lives in a maintenance bay, so it is
- * lit the way that kind of instrument is lit -- amber and phosphor on olive
- * gunmetal, with red kept for the one thing that must never be mistaken for
- * anything else. Nothing here is pure blue: a cyan UI reads as a phone, and the
- * whole point of the redesign is that this is issued equipment.
+ * Vision Pro windows read as soft white sheets with dark ink, not black
+ * dashboards pasted into the room. The scene remains the contrast source;
+ * the window supplies a calm, readable foreground and a single blue focus
+ * signal instead of competing accent colours.
  */
 export const C = {
-  // case
-  glass0: 'rgba(28,31,26,0.91)',
-  glass1: 'rgba(16,18,15,0.95)',
-  sheet: 'rgba(214,199,160,0.05)',
-  sheetHot: 'rgba(255,176,46,0.13)',
-  rim: 'rgba(186,170,124,0.20)',
-  rimHot: 'rgba(255,176,46,0.62)',
-  line: 'rgba(150,140,105,0.18)',
-  steel: '#2b3029',
+  // frosted shell
+  glass0: 'rgba(249,251,253,0.94)',
+  glass1: 'rgba(226,232,240,0.96)',
+  sheet: 'rgba(21,35,53,0.065)',
+  sheetHot: 'rgba(47,127,240,0.14)',
+  rim: 'rgba(255,255,255,0.92)',
+  rimHot: 'rgba(47,127,240,0.72)',
+  line: 'rgba(22,37,56,0.13)',
+  steel: '#e8edf3',
   // ink
-  text: '#e8e3d2',
-  dim: '#a09c86',
-  faint: 'rgba(160,156,134,0.55)',
+  text: '#142033',
+  dim: '#586678',
+  faint: 'rgba(88,102,120,0.72)',
   // signals
-  accent: '#ffb02e', // amber -- primary instrument colour
-  ok: '#8fd45f', // phosphor
-  warn: '#ffd24a', // caution
-  bad: '#e8503a', // signal red
-  sand: '#d8c28a',
-  olive: '#8d9a5b',
-  rust: '#c8703a',
+  accent: '#2f7ff0', // shared blue focus / primary action
+  ok: '#159b72',
+  warn: '#a86f00',
+  bad: '#cf5965',
+  sand: '#6b7788',
+  olive: '#728095',
+  rust: '#c9695d', // camera feed identity; still belongs to the same shell
 };
 
 const C_BASE = { ...C };
 const C_HIGH = {
-  text: '#ffffff',
-  dim: '#e6e2d4',
-  faint: 'rgba(230,226,212,0.85)',
-  rim: 'rgba(255,255,255,0.55)',
-  line: 'rgba(255,255,255,0.35)',
-  sheet: 'rgba(0,0,0,0.5)',
-  sheetHot: 'rgba(255,176,46,0.3)',
+  glass0: '#ffffff',
+  glass1: '#eef2f6',
+  text: '#07111f',
+  dim: '#26384d',
+  faint: 'rgba(38,56,77,0.9)',
+  rim: 'rgba(12,28,48,0.38)',
+  line: 'rgba(12,28,48,0.32)',
+  sheet: 'rgba(12,28,48,0.12)',
+  sheetHot: 'rgba(47,127,240,0.24)',
 };
 
-/**
- * Swap the ink for a brighter set on a darker glass. The palette object is
- * shared by every panel, so a repaint is all it takes to apply.
- */
+/** Swap the spatial window palette for a higher-contrast light variant. */
 export function setHighContrast(on) {
   Object.assign(C, on ? C_HIGH : C_BASE);
 }

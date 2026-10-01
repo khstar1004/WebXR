@@ -27,6 +27,10 @@
     "party": "node server/party.mjs",
     "test:tasks": "node dev/page-smoke.mjs dev/tasks-smoke.js",
     "test:boot": "node dev/page-smoke.mjs dev/boot-smoke.js",
+    "test:terrain": "node dev/terrain-smoke.mjs",
+    "test:field": "node dev/field-smoke.mjs",
+    "test:synth": "node dev/synth-smoke.mjs",
+    "bake:terrain": "node tools/bake-terrain.mjs",
     "test": "node dev/test-all.mjs",
     "test:data": "node dev/data-smoke.mjs"
   },

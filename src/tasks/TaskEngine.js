@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { drawAugmentation } from './Augment.js';
 import { TUNING } from '../config.js';
+import { missionOf } from '../data/Taxonomy.js';
 
 /**
  * Drives one task at a time.
@@ -97,12 +98,14 @@ function compactLayout(station, root, grabbables) {
 }
 
 export class TaskEngine {
-  constructor({ world, logger, factory, hud, audio }) {
+  constructor({ world, logger, factory, hud, audio, site = null }) {
     this.world = world;
     this.logger = logger;
     this.factory = factory;
     this.hud = hud;
     this.audio = audio;
+    /** The place the bays stand in: a field task reads the ground off it. */
+    this.site = site;
 
     this.tasks = new Map(); // id -> {spec, station, instance}
     this.active = null;
@@ -142,12 +145,17 @@ export class TaskEngine {
   /* ---------------------------------------------------------------- */
 
   register(spec, station) {
+    // Keep the old learning-body class, and add the official mission record as
+    // a second axis. UI, logs and cards now resolve the same definition.
+    spec.mission = missionOf(spec);
     const ctx = {
       THREE,
       world: this.world,
       root: station.root,
       station,
       spec,
+      site: this.site,
+      engine: this.world.engine,
       state: {},
       api: this._api(spec),
     };
@@ -193,6 +201,10 @@ export class TaskEngine {
         this.audio?.play('ok');
       },
       isActive: () => this.active?.spec.id === spec.id,
+      /** Where the operator's head is, in the world -- a field task's gates read it. */
+      head: (out) => this.world.engine.headPosition(out),
+      /** The ground under a point, on a terrain site; the floor otherwise. */
+      groundY: (x, z) => (this.site?.groundY ? this.site.groundY(x, z) : 0),
     };
   }
 
@@ -215,6 +227,10 @@ export class TaskEngine {
       this.forceSeed ?? ((Math.random() * 0xffffffff) >>> 0),
       this.forceTier ?? (entry.station.cleared ? 1 : 0),
     );
+    // A site scenario is armed only after the seeded task variant exists, but
+    // before the episode header is opened. That makes the baseline, schedule,
+    // and scenario fingerprint part of the reproducible run definition.
+    entry.ctx.run.scenario = this.prepareScenario?.(entry) || null;
 
     this.active = entry;
     // Snapshot the step list for this run. `need` may be a function, because a
@@ -249,6 +265,25 @@ export class TaskEngine {
       augment: entry.ctx.run.augment?.id,
       augmentEn: entry.ctx.run.augment?.en,
       party: this.partyInfo?.() ?? null,
+      mission: entry.spec.mission,
+      controlMode: 'teleoperation_demonstration',
+      scenario: entry.ctx.run.scenario,
+    });
+    if (entry.ctx.run.scenario) this.logger.event('scenario_plan', entry.ctx.run.scenario);
+    this.logger.event('mission_plan', {
+      officialTaskId: entry.spec.mission?.officialId || null,
+      relatedTaskIds: entry.spec.mission?.relatedIds || [],
+      sequence: entry.spec.mission?.sequence || [],
+      implementedSequence: this.steps.map((step) => ({ id: step.id, label: step.label })),
+      implementation: entry.spec.mission?.implementation || 'program_native',
+      metrics: entry.spec.mission?.metrics || [],
+      stop: entry.spec.mission?.stop || [],
+      initialState: {
+        seed: entry.ctx.run.seed,
+        tier: entry.ctx.run.tier,
+        augment: entry.ctx.run.augment?.id || 'none',
+        environment: this.logger.environmentAt?.() || null,
+      },
     });
     this.hud.showTask(entry.spec, this.steps);
     const aug = entry.ctx.run.augment;
@@ -353,6 +388,7 @@ export class TaskEngine {
   abort({ surface = true } = {}) {
     if (!this.active) return;
     this._restoreScene();
+    this.beforeTaskStop?.('aborted', this.active);
     // Kept, labelled, and sent to the annotation bench like any other episode.
     // An abandoned run is a demonstration of the state the operator got stuck
     // in, which is exactly the state a policy will also get stuck in.
@@ -502,6 +538,7 @@ export class TaskEngine {
     // labelled `recovered`, not lumped in with the clean ones, and the export
     // carries the distinction through to the training set.
     const outcome = this.errors > 0 ? 'recovered' : 'success';
+    this.beforeTaskStop?.(outcome, this.active);
     const ep = this.logger.stop('success', {
       outcome,
       steps: this.steps.length,

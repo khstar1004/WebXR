@@ -133,7 +133,32 @@ export class SpatialUI {
     );
     panel.faceAt(head);
     if (pitch !== undefined) panel.group.rotation.x = pitch;
+    // Use the current view only to choose the initial parking spot. The window
+    // is then anchored in the room; continuously following the head makes the
+    // close control chase the pointer and is not how spatial windows behave.
+    panel._viewPose = { angle, dist, dy, pitch };
+    panel.pinned = true;
     return panel;
+  }
+
+  /**
+   * Whether a room-anchored panel is still in a comfortable opening cone.
+   * Pinned windows are respected when they are visible, but an old pinned
+   * position must not make a newly opened panel appear behind the operator.
+   */
+  isReadable(panel, margin = 0.18) {
+    if (!panel?.group) return false;
+    const head = this.engine.headPosition(this._head);
+    const dx = panel.group.position.x - head.x;
+    const dz = panel.group.position.z - head.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.42 || dist > 5 || Math.abs(panel.group.position.y - head.y) > 1.55) return false;
+    const bearing = Math.atan2(-dx, -dz);
+    const d = Math.abs(((bearing - this._headYaw() + Math.PI) % (Math.PI * 2)) - Math.PI);
+    // Include the panel's own width so a wide window counts as readable while
+    // its centre is a little off-axis, but leave a generous head-turn margin.
+    const halfWidth = Math.atan2(panel.w * 0.5, dist);
+    return d <= Math.min(1.35, halfWidth + 0.72 + margin);
   }
 
   /**
@@ -166,14 +191,16 @@ export class SpatialUI {
         const dy =
           (rows === 1 ? -0.06 : r === 0 ? -0.34 : 0.44) + (p.dyBias || 0) - p.h * 0.08;
         this.place(p, { angle, dist: dist + Math.abs(angle) * 0.22, dy });
-        p.pinned = false;
       });
     }
   }
 
   _headYaw() {
-    this.engine.camera.getWorldQuaternion(this._q);
+    this.engine.headQuaternion(this._q);
     this._v.set(0, 0, -1).applyQuaternion(this._q);
+    this._v.y = 0;
+    if (this._v.lengthSq() < 1e-6) return this.engine.rig.rotation.y;
+    this._v.normalize();
     return Math.atan2(-this._v.x, -this._v.z);
   }
 
@@ -237,16 +264,6 @@ export class SpatialUI {
     for (const p of this.panels) {
       if (p.anchor === 'wrist') this._poseWrist(p);
       p.update(dt, t);
-    }
-
-    // Windows that have not been dragged drift to keep facing the operator, so
-    // walking across the hall never leaves you reading a window edge-on.
-    for (const p of this.panels) {
-      if (!p.visible || p.pinned || p.anchor === 'wrist' || p === this.drag?.panel) continue;
-      const want = Math.atan2(head.x - p.group.position.x, head.z - p.group.position.z);
-      const cur = p.group.rotation.y;
-      let d = ((want - cur + Math.PI) % (Math.PI * 2)) - Math.PI;
-      if (Math.abs(d) > 0.02) p.group.rotation.y = cur + d * Math.min(1, dt * 2.4);
     }
 
     const hovered = new Map(); // panel -> hit id

@@ -8,3 +8,5 @@ part of being able to replace it.
   <br>the hall itself: a big shed with roof lights and pale walls
 - **workshop_1k.hdr** — [machine_shop_02](https://polyhaven.com/a/machine_shop_02) by Sergej Majboroda, Jarod Guest
   <br>closer, warmer, more metal -- for the maintenance bays
+- **sky_1k.hdr** — [kloofendal_48d_partly_cloudy_puresky](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) by Greg Zaal
+  <br>an open sky with a low sun -- the field site at 양평 is lit by this

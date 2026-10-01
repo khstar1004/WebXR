@@ -61,15 +61,17 @@ export class Engine {
     addEventListener('resize', () => this._resize());
 
     const xr = this.renderer.xr;
+    /** A captured sky to draw behind everything, on an outdoor site; null indoors. */
+    this.skyBackground = null;
     xr.addEventListener('sessionstart', () => {
       this.mode = 'xr';
       this.setViewCamera(null); // you are already inside the operator's head
-      this.scene.background = null;
+      this.scene.background = this.skyBackground;
       this._emit('modechange', 'xr');
     });
     xr.addEventListener('sessionend', () => {
       this.mode = 'desktop';
-      this.scene.background = new THREE.Color(0x141c25);
+      this.scene.background = this.skyBackground || new THREE.Color(0x141c25);
       this.camera.position.set(0, TUNING.eyeHeight, 0);
       this.camera.rotation.set(0, 0, 0);
       this._emit('modechange', 'desktop');

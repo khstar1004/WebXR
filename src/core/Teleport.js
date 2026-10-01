@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { nearestWalkable } from './Locomotion.js';
 
 /**
  * Teleport locomotion for the headset.
@@ -49,13 +50,15 @@ export class Teleport {
    * @param {(x: number, z: number) => boolean} [o.walkable] the walk mask
    * @param {() => {x0:number,x1:number,z0:number,z1:number}} [o.bounds]
    * @param {number} [o.floorY]
+   * @param {(x:number,z:number)=>number} [o.floorAt] the ground under a point, on a terrain site
    * @param {() => void} [o.onJump] fired after the rig moves (blink, haptics)
    */
-  constructor(engine, { walkable = null, bounds = null, floorY = 0, onJump = null } = {}) {
+  constructor(engine, { walkable = null, bounds = null, floorY = 0, floorAt = null, onJump = null } = {}) {
     this.engine = engine;
     this.walkable = walkable;
     this.bounds = bounds;
     this.floorY = floorY;
+    this.floorAt = floorAt;
     this.onJump = onJump;
 
     this.aiming = false;
@@ -195,11 +198,14 @@ export class Teleport {
       _v.y -= GRAVITY * STEP;
       _d.copy(_v).multiplyScalar(STEP);
       const ny = _p.y + _d.y;
-      if (ny <= this.floorY) {
-        // Land exactly on the floor plane, not a step below it.
-        const t = (_p.y - this.floorY) / (_p.y - ny);
-        _p.addScaledVector(_d, t);
-        _p.y = this.floorY;
+      // On a hillside the floor is wherever the ground is under the sample;
+      // a flat plane otherwise.
+      const floor = this.floorAt ? this.floorAt(_p.x + _d.x, _p.z + _d.z) : this.floorY;
+      if (ny <= floor) {
+        // Land exactly on the floor, not a step below it.
+        const t = (_p.y - floor) / Math.max(1e-6, _p.y - ny);
+        _p.addScaledVector(_d, Math.min(1, Math.max(0, t)));
+        _p.y = floor;
         pos.setXYZ(i + 1, _p.x, _p.y, _p.z);
         n = i + 2;
         landed = true;
@@ -213,6 +219,19 @@ export class Teleport {
     this.arc.geometry.computeBoundingSphere();
 
     this.valid = landed && this._allowed(_p.x, _p.z);
+    // An arc that meets a trunk or a tent wall lands beside it, not nowhere:
+    // the nearest allowed ground within a stride, and the disc moves there.
+    // Only for a point *inside* the site that the mask refuses -- a trunk, a
+    // tent -- never for one past the edge of the floor; that stays refused.
+    if (landed && !this.valid && this.walkable && this._inBounds(_p.x, _p.z)) {
+      const near = nearestWalkable((x, z) => this._allowed(x, z), _p.x, _p.z, 2.0, 0.2);
+      if (near) {
+        _p.x = near.x;
+        _p.z = near.z;
+        if (this.floorAt) _p.y = this.floorAt(_p.x, _p.z);
+        this.valid = true;
+      }
+    }
     if (landed) this.target.copy(_p);
 
     const color = this.valid ? 0x39d98a : 0xff5a4e;
@@ -222,7 +241,7 @@ export class Teleport {
     this.arc.visible = true;
     this.disc.visible = landed;
     if (landed) {
-      this.disc.position.set(_p.x, this.floorY + 0.005, _p.z);
+      this.disc.position.set(_p.x, _p.y + 0.005, _p.z);
       // The chevron shows the landing facing -- the chosen one, or the current
       // one when the stick is straight, so the disc always says which way is
       // "ahead" once you are there.
@@ -232,11 +251,14 @@ export class Teleport {
     }
   }
 
+  _inBounds(x, z) {
+    const b = this.bounds?.();
+    return !b || (x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1);
+  }
+
   _allowed(x, z) {
     if (this.walkable && !this.walkable(x, z)) return false;
-    const b = this.bounds?.();
-    if (b && (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1)) return false;
-    return true;
+    return this._inBounds(x, z);
   }
 
   _jump() {

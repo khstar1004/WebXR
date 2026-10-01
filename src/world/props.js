@@ -255,8 +255,15 @@ function fitSize(g, w, maxH = Infinity) {
   const nb = new THREE.Box3().setFromObject(g);
   g.userData.surfaceY = nb.max.y;
   if (g.userData.top) {
-    g.userData.top.position.y = nb.max.y;
-    g.userData.top.scale.set(1 / k, 1, 1 / k);
+    // The collider is a child of the scaled group, so its height is set in
+    // the group's own units: `nb.max.y` is a world height, and writing it
+    // straight into a local position put the desk's collider 5-6 cm above
+    // the desk -- every object set down on it hovered by that much. The
+    // 1 cm plate is placed with its *top face* on the surface, and its
+    // footprint is left to scale with the furniture it belongs to.
+    const top = g.userData.top;
+    top.position.y = nb.max.y / (g.scale.y || 1) - 0.005;
+    top.scale.set(1, 1, 1);
   }
   return g;
 }

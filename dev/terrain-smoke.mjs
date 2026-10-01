@@ -1,0 +1,354 @@
+/**
+ * Smoke test for the terrain package, in Node: the baked 양평 field loads, the
+ * sampler agrees with the twin it was baked from, the pads level, the walk
+ * mask reaches every bay from the spawn, and the guide legs solve.
+ *
+ *   node dev/terrain-smoke.mjs
+ */
+import { readFile, access } from 'node:fs/promises';
+import { Heightfield, WalkMask } from '../src/world/Heightfield.js';
+import { YANGPYEONG, TerrainSite, WEATHER, CONDITION_EVENTS, conditionSnapshot, solvePath } from '../src/world/Terrain.js';
+import { tryMove, nearestWalkable, Smoother } from '../src/core/Locomotion.js';
+
+const results = [];
+const check = (name, ok, detail = '') => {
+  results.push(ok);
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? '  ' + detail : ''}`);
+};
+const exists = (p) => access(p).then(() => true, () => false);
+const view = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+
+const DIR = 'public/site/yangpyeong/';
+const meta = JSON.parse(await readFile(DIR + 'terrain.json', 'utf8'));
+const hb = await readFile(DIR + meta.heights.file);
+const sb = await readFile(DIR + meta.surfaces.file);
+const field = new Heightfield(meta, new Int16Array(view(hb)), new Uint8Array(view(sb)));
+
+check("the package is the twin's 513² field", meta.grid === 513 && field.h.length === 513 * 513, `${meta.grid}²`);
+check("bounds are the twin's metres", Math.abs(field.w - 193) < 1 && Math.abs(field.d - 193) < 1, `${field.w.toFixed(1)} x ${field.d.toFixed(1)} m`);
+check('heights span the surveyed range', meta.bounds.minY > 7 && meta.bounds.maxY < 28, `${meta.bounds.minY}..${meta.bounds.maxY}`);
+check('the road mask has cells', !!field.bits && meta.surfaces.roadCells > 5000, `${meta.surfaces.roadCells}`);
+
+/* ---- authoritative live conditions ---------------------------------- */
+{
+  const live = new TerrainSite({}, YANGPYEONG);
+  const changes = [];
+  live.onConditionsChange = (snapshot, change) => changes.push({ snapshot, change });
+  live.setConditions('rain', { source: 'smoke', reason: 'baseline' });
+  const rain = conditionSnapshot(live.weather);
+  check('a live preset is serializable', rain.preset === 'rain' && rain.rain > 0.7 && rain.wet === 1 && rain.visibility_m === 240);
+  check('all operational presets declare visibility and light', Object.values(WEATHER).every((w) => w.visibility >= 6 && w.light >= 0 && w.light <= 1), Object.keys(WEATHER).join(' '));
+  check('all bounded incidents have a duration and patch', Object.values(CONDITION_EVENTS).every((e) => e.duration > 0 && e.patch));
+  live.triggerConditionEvent('whiteout', 0.01, 'smoke');
+  check('whiteout reduces useful visibility and names the event', live.weather.visibility === 9 && live.conditionEvent?.id === 'whiteout');
+  live.update(0.02, { x: 0, y: 0, z: 0 });
+  check('a bounded incident restores the prior baseline', !live.conditionEvent && live.weather.preset === 'rain' && live.weather.visibility === 240);
+  check('condition changes emit recordable transitions', changes.length === 3 && changes.every((c) => c.snapshot.visibility_m));
+}
+
+/* ---- the sampler against the source it was baked from ---------------- */
+const twin = 'C:/Users/USER/Desktop/ufs-physical-ai-operations-repo/public/mapled-placements.json';
+if (await exists(twin)) {
+  const pl = JSON.parse(await readFile(twin, 'utf8'));
+  let worst = 0;
+  let n = 0;
+  for (const p of pl.props) {
+    if (typeof p.groundY !== 'number') continue;
+    worst = Math.max(worst, Math.abs(field.groundY(p.position.x, p.position.z) - p.groundY));
+    n++;
+  }
+  check('groundY agrees with the twin at every authored prop', worst < 0.12, `worst ${worst.toFixed(3)} m over ${n} props`);
+} else {
+  console.log('  skip  twin repo not present; sampler cross-check not run');
+}
+const r0 = meta.props.rocks[0];
+check('a rock sits on the ground, not in it', Math.abs(field.groundY(r0.x, r0.z) - 8.85) < 0.3, field.groundY(r0.x, r0.z).toFixed(2));
+const onRoad = meta.routes[0].points.filter(([x, z]) => field.surfaceAt(x, z) === 'road').length;
+check('the patrol road is road', onRoad > meta.routes[0].points.length * 0.5, `${onRoad}/${meta.routes[0].points.length}`);
+check('slope is sane', field.slope(500, 0) < 0.3 && field.slope(570, 80) > 0.05, `${(field.slope(500, 0) * 57.3).toFixed(1)}° / ${(field.slope(570, 80) * 57.3).toFixed(1)}°`);
+
+/* ---- pads ----------------------------------------------------------------- */
+const spec = YANGPYEONG;
+const before = spec.stations.map((s) => field.slope(s.x, s.z));
+const pads = spec.stations.map((s) => field.flatten(s.x, s.z, spec.padRadius, spec.padBlend));
+const after = spec.stations.map((s) => Math.max(field.slope(s.x + 2, s.z), field.slope(s.x - 2, s.z), field.slope(s.x, s.z + 2), field.slope(s.x, s.z - 2)));
+check('every station pad is level after flattening', after.every((a) => a < 0.01), after.map((a) => (a * 57.3).toFixed(2) + '°').join(' '));
+check('...where the hill was not', before.some((b) => b > 0.02), `was up to ${(Math.max(...before) * 57.3).toFixed(1)}°`);
+check('the pad height is the ground height', spec.stations.every((s, i) => Math.abs(field.groundY(s.x, s.z) - pads[i]) < 0.011));
+const outside = spec.stations.every((s, i) => Math.abs(field.groundY(s.x + spec.padRadius + spec.padBlend + 1, s.z) - pads[i]) < 4);
+check('the shoulder rejoins the hillside', outside);
+field.flatten(spec.spawn[0], spec.spawn[1], 5.5, 3.5);
+
+/* ---- walk mask -------------------------------------------------------------- */
+const trunks = meta.scatter.rows.filter((r) => /^tree/.test(meta.scatter.models[r[0]].id)).map((r) => ({ x: r[1], z: r[2], r: 0.32 }));
+const rects = meta.props.footprints.map((p) => ({ x: p.x, z: p.z, yaw: p.yaw, w: p.w, d: p.d }));
+const t0 = performance.now();
+const mask = new WalkMask(field, { cell: 0.5, maxSlope: 0.62, discs: trunks, rects, body: 0.3 });
+for (const s of spec.stations) mask.openDisc(s.x, s.z, spec.padRadius - 0.4);
+mask.floodFrom(spec.spawn[0], spec.spawn[1]);
+const ms = performance.now() - t0;
+check('the mask solves quickly', ms < 4000, `${ms.toFixed(0)} ms, ${mask.nx}x${mask.nz}`);
+check('the spawn is walkable', mask.walkable(spec.spawn[0], spec.spawn[1]));
+const stand = spec.stations.map((s) => ({ x: s.x + Math.sin(s.rot) * 1.25, z: s.z + Math.cos(s.rot) * 1.25 }));
+check('every stand point is reachable from the spawn', stand.every((p) => mask.walkable(p.x, p.z)), stand.map((p) => (mask.walkable(p.x, p.z) ? 'o' : 'x')).join(''));
+const tent = meta.props.footprints[0];
+check('a tent footprint is blocked', !mask.walkable(tent.x, tent.z));
+const tree = trunks[0];
+check('a trunk is blocked', !mask.walkable(tree.x, tree.z));
+check('most of the field is open', mask.openFrac > 0.4, `${(mask.openFrac * 100).toFixed(0)}%`);
+
+/* ---- legs ---------------------------------------------------------------------- */
+let from = { x: spec.spawn[0], z: spec.spawn[1] };
+const legs = [];
+const t1 = performance.now();
+for (const to of stand) {
+  legs.push(solvePath(mask, from, to));
+  from = to;
+}
+check('every leg solves', legs.every((l) => l && l.length >= 2), legs.map((l) => (l ? l.length : 'x')).join(' '));
+check('...in reasonable time', performance.now() - t1 < 6000, `${(performance.now() - t1).toFixed(0)} ms`);
+check('legs stay on the mask', legs.every((l) => l && l.every(([x, z]) => mask.walkable(x, z))));
+const total = legs.reduce((s, l) => s + (l ? l.slice(1).reduce((a, p, i) => a + Math.hypot(p[0] - l[i][0], p[1] - l[i][1]), 0) : 0), 0);
+check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`);
+
+/* ---- locomotion: getting past what is in the way --------------------- */
+{
+  const ok = (x, z) => mask.walkable(x, z);
+  // a trunk right ahead of the spawn lane: walk into it at an angle
+  const tr = trunks.find((t) => ok(t.x - 1.2, t.z + 0.15) && !ok(t.x - 0.3, t.z + 0.15) && ok(t.x + 1.2, t.z));
+  check('there is a trunk with open ground either side to test against', !!tr);
+  if (tr) {
+    const sx = tr.x - 1.2;
+    const sz = tr.z + 0.15;
+    const m = tryMove(ok, sx, sz, 0.9, 0);
+    check('a step straight into a trunk is deflected, not refused', m.moved && m.slid && ok(m.x, m.z), `${(m.x - sx).toFixed(2)},${(m.z - sz).toFixed(2)}`);
+    const inside = nearestWalkable(ok, tr.x, tr.z, 3, 0.25);
+    check('standing in a trunk finds open ground within a metre', !!inside && ok(inside.x, inside.z) && Math.hypot(inside.x - tr.x, inside.z - tr.z) < 1.0);
+  }
+  const tent = meta.props.footprints[0];
+  const out = nearestWalkable(ok, tent.x, tent.z, 6, 0.25);
+  check('standing in a tent finds the ground outside it', !!out && ok(out.x, out.z));
+  check('open ground is left alone', nearestWalkable(ok, spec.spawn[0], spec.spawn[1]).x === spec.spawn[0]);
+  const sm = new Smoother();
+  let v = [0, 0];
+  for (let i = 0; i < 6; i++) v = sm.update(1 / 60, 3, 0);
+  const vAt100ms = v[0];
+  for (let i = 0; i < 30; i++) v = sm.update(1 / 60, 3, 0);
+  const vAt600ms = v[0];
+  for (let i = 0; i < 12; i++) v = sm.update(1 / 60, 0, 0);
+  check('the walk eases in over about a tenth of a second', vAt100ms > 1.5 && vAt100ms < 2.9 && vAt600ms > 2.95, `${vAt100ms.toFixed(2)} -> ${vAt600ms.toFixed(2)} m/s`);
+  check('...and stops within a stride of letting go', Math.abs(v[0]) < 0.15, `${v[0].toFixed(3)} m/s after 0.2 s`);
+}
+
+/* ---- what the bake carries beyond the ground ------------------------ */
+{
+  const route = meta.routes[0];
+  let worst = 0;
+  for (const [x, z, e] of route.points) worst = Math.max(worst, Math.abs(field.groundY(x, z) - e));
+  check('the patrol route keeps every twin point with its elevation', route.points.length === 340 && route.points.every((p) => p.length === 3), `${route.points.length} points`);
+  check("the route's elevations sit on the heightfield", worst < 0.2, `worst ${worst.toFixed(3)} m`);
+  check("the artist's tree objects and the range marker are baked", meta.props.trunks?.length === 22 && meta.props.marker?.r > 0, `${meta.props.trunks?.length} trunks`);
+}
+
+/* ---- the twin's analysis on the same ground -------------------------- */
+{
+  const { FieldAnalysis, PLATFORM_IDS, mobilityAt, lineOfSight, linkQuality, knifeEdgeDb, foliageLossDb } = await import('../src/world/FieldAnalysis.js');
+  const fa = new FieldAnalysis(field, meta);
+  check('the canopy raster holds every planted broadleaf', fa.canopy.stands === meta.scatter.rows.filter((r) => meta.scatter.models[r[0]].kind === 'broadleaf').length, `${fa.canopy.stands} stands`);
+  check('site works become named places with the relay among them', fa.places.length === meta.siteWorks.length && !!fa.relay, fa.places.map((p) => p.id).join(' '));
+
+  // The physics, against numbers the references state.
+  check('knife edge at grazing costs 6 dB (ITU-R P.526)', Math.abs(knifeEdgeDb(0) - 6.0) < 0.1, knifeEdgeDb(0).toFixed(2));
+  check('well clear of the first Fresnel zone costs nothing', knifeEdgeDb(-1) === 0);
+  check('foliage loss saturates rather than growing without bound (P.833)', foliageLossDb(20) > 6 && foliageLossDb(20) < 8 && foliageLossDb(1000) <= 18.0001, `${foliageLossDb(20).toFixed(1)} dB at 20 m`);
+  const flat = { cell: 0.5, groundY: () => 0 };
+  check('level road is GO at full speed for every platform', PLATFORM_IDS.every((id) => {
+    const m = mobilityAt(flat, 0, 0, id, 'road', 0, 0);
+    return m.cls === 'GO' && m.ratio === 1;
+  }));
+  check('a grade past the router limit is NO-GO by GRADE', mobilityAt(flat, 0, 0, 'UGV', 'road', 0.9, 0).limit === 'GRADE');
+  check('road at exactly the gradeability lands on the NO-GO edge', Math.abs(mobilityAt(flat, 0, 0, 'UGV', 'road', 0.8199, 0).ratio - 0.1) < 0.005);
+  check('mud is slower than soil on the same grade', mobilityAt(flat, 0, 0, 'UGV', 'mud', 0.05, 0).speedMps < mobilityAt(flat, 0, 0, 'UGV', 'terrain', 0.05, 0).speedMps);
+
+  // ...and on the field.
+  const dry = Object.fromEntries(PLATFORM_IDS.map((id) => [id, fa.mobilityMap(id, 'dry')]));
+  check('walkers have more GO ground than wheels', dry.HUMANOID.go > dry.UGV.go && dry.QUADRUPED.go > dry.UGV.go, PLATFORM_IDS.map((id) => `${id} ${(dry[id].go * 100).toFixed(0)}%`).join(' '));
+  const wet = new FieldAnalysis(field, meta, { surfaceAt: (x, z) => (field.surfaceAt(x, z) === 'road' ? 'road' : 'mud') }).mobilityMap('UGV', 'wet');
+  check('rain turns ground NO-GO for a wheeled UGV', wet.noGo > dry.UGV.noGo + 0.05, `${(dry.UGV.noGo * 100).toFixed(1)}% -> ${(wet.noGo * 100).toFixed(1)}%`);
+  const roadPts = meta.routes[0].points.filter(([x, z]) => field.surfaceAt(x, z) === 'road');
+  const roadGo = roadPts.filter(([x, z]) => fa.mobilityAt(x, z, 'QUADRUPED').cls !== 'NO_GO').length;
+  check("the twin's Go2 patrol road is passable for a quadruped", roadGo === roadPts.length, `${roadGo}/${roadPts.length}`);
+
+  const near = fa.linkToRelay(fa.relay.x - 20, fa.relay.z - 5);
+  const far = fa.linkToRelay(spec.stations[0].x, spec.stations[0].z);
+  check('the radio is stronger near the relay than across the field', near.quality > far.quality, `${near.quality} vs ${far.quality} at ${Math.round(far.distanceM)} m`);
+  check('a path through the wood is charged for the wood', spec.stations.some((s) => fa.linkToRelay(s.x, s.z).foliageM > 10));
+  // A wall the height of the ridge between two points must block them.
+  const ridge = { cell: 0.5, groundY: (x) => (Math.abs(x - 50) < 2 ? 12 : 0) };
+  const los = lineOfSight(ridge, { x: 0, z: 0 }, 1.5, { x: 100, z: 0 }, 1.5);
+  check('terrain above the sightline blocks and costs diffraction', los.blocked && los.diffractionDb > 20 && linkQuality(los) < linkQuality(lineOfSight(flat, { x: 0, z: 0 }, 1.5, { x: 100, z: 0 }, 1.5)), `${los.diffractionDb.toFixed(1)} dB`);
+
+  // Observation from the range OP: somewhere on the field is in dead ground,
+  // and crouching never makes a head easier to see.
+  check('the range marker is the observation post', !!fa.observer && fa.observer.id === 'OP-RANGE');
+  let seenStand = 0;
+  let seenLow = 0;
+  let worseLow = 0;
+  let pts = 0;
+  for (let z = meta.bounds.minZ + 6; z < meta.bounds.maxZ - 6; z += 12) {
+    for (let x = meta.bounds.minX + 6; x < meta.bounds.maxX - 6; x += 12) {
+      const hi = fa.exposure(x, z, 1.7);
+      const lo = fa.exposure(x, z, 0.6);
+      seenStand += hi.visible ? 1 : 0;
+      seenLow += lo.visible ? 1 : 0;
+      if (lo.visible && !hi.visible) worseLow++;
+      pts++;
+    }
+  }
+  check('the OP sees part of the field and not all of it', seenStand > 0 && seenStand < pts, `${seenStand}/${pts} standing`);
+  check('crouching never makes a head easier to see', seenLow <= seenStand && worseLow === 0, `${seenLow} vs ${seenStand} (crouch seen where standing hidden: ${worseLow})`);
+  const cov = fa.coverageMap(4);
+  check('relay coverage is computed over the whole field', Math.abs(cov.direct + cov.degraded + cov.blocked - 1) < 1e-6 && cov.direct > 0, `direct ${(cov.direct * 100).toFixed(0)}% degraded ${(cov.degraded * 100).toFixed(0)}% blocked ${(cov.blocked * 100).toFixed(0)}%`);
+
+  // The site wiring: what a frame records, and that the weather reaches it.
+  const live = new TerrainSite({}, YANGPYEONG);
+  live.field = field;
+  live.meta = meta;
+  live._buildAnalysis();
+  const [bx, bz] = [spec.stations[0].x, spec.stations[0].z];
+
+  // The guide legs costed in the twin's route time, and the OP's viewshed.
+  const routed = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  routed.field = field;
+  routed.meta = meta;
+  routed._prepareGround();
+  routed._buildMask();
+  routed._buildAnalysis();
+  routed._solveLegs();
+  const legLen = routed.spec.legs.map((l) => (l ? l.reduce((d, p, i) => (i ? d + Math.hypot(p[0] - l[i - 1][0], p[1] - l[i - 1][1]) : 0), 0) : NaN));
+  const pace = routed.spec.legEta.map((t, i) => legLen[i] / t);
+  check('every guide leg solves on time cost with an ETA', routed.spec.legs.every(Boolean) && pace.every((v) => v > 0.6 && v <= 1.8001), routed.spec.legEta.map((t, i) => `${legLen[i].toFixed(0)}m/${t}s`).join(' '));
+  check('the costed legs stay on the walk mask', routed.spec.legs.every((l) => l.every(([x, z]) => routed.mask.walkable(x, z))));
+  const vs = fa.viewshedMap(4, 1.7);
+  check('the OP viewshed covers part of the field', vs.seenFrac > 0.02 && vs.seenFrac < 0.9, `${(vs.seenFrac * 100).toFixed(0)}% of the field seen`);
+  const m0 = live.fieldAt(bx, bz);
+  const np = PLATFORM_IDS.length;
+  check('a frame carries a class per platform, the relay link and the GNSS fix', m0.length === np + 4 && m0.slice(0, np).every((c) => c >= 0 && c <= 2) && m0[np] >= 0 && m0[np] <= 100 && m0[np + 1] >= 0 && m0[np + 1] <= 4, JSON.stringify(m0));
+  const a0 = live.analysisAt(bx, bz);
+  check('the card reading names the place and the link', !!a0.place?.ko && !!a0.link?.ko && Object.keys(a0.mobility).length === PLATFORM_IDS.length, `${a0.place.ko} · ${a0.link.ko} ${a0.link.quality}`);
+  let worse = 0;
+  let n = 0;
+  for (let z = meta.bounds.minZ + 5; z < meta.bounds.maxZ - 5; z += 9) {
+    for (let x = meta.bounds.minX + 5; x < meta.bounds.maxX - 5; x += 9) {
+      const d = live.fieldAt(x, z)[2];
+      live.setConditions('rain', { emit: false });
+      const w = live.fieldAt(x, z)[2];
+      live.setConditions('clear', { emit: false });
+      if (w > d) worse++;
+      n++;
+    }
+  }
+  check('the recorded UGV class worsens when the field is soaked', worse > n * 0.1, `${worse}/${n} sample points`);
+}
+
+/* ---- GNSS over the field (the twin's model) ------------------------------ */
+{
+  const G = await import('../src/world/Gnss.js');
+  const { YANGPYEONG_SITE } = await import('../src/world/Sun.js');
+  const { FieldAnalysis } = await import('../src/world/FieldAnalysis.js');
+  // Geometry: one overhead and three spread low is the textbook good case;
+  // four bunched in one quarter of the sky is the textbook bad one.
+  const good = G.computeDop([{ azimuthDeg: 0, elevationDeg: 90 }, { azimuthDeg: 0, elevationDeg: 20 }, { azimuthDeg: 120, elevationDeg: 20 }, { azimuthDeg: 240, elevationDeg: 20 }]);
+  const bad = G.computeDop([{ azimuthDeg: 10, elevationDeg: 30 }, { azimuthDeg: 20, elevationDeg: 35 }, { azimuthDeg: 30, elevationDeg: 40 }, { azimuthDeg: 15, elevationDeg: 50 }]);
+  check('spread satellites give a low DOP, bunched ones a high one', good.hdop < 2 && bad.hdop > 10 * good.hdop, `${good.hdop.toFixed(2)} vs ${bad.hdop.toFixed(1)}`);
+  check('three satellites cannot fix four unknowns', G.computeDop(G.constellationAt(0, 37.5, 127.5).slice(0, 3)).degenerate);
+  const sky = G.constellationAt(1e6, YANGPYEONG_SITE.latitude, YANGPYEONG_SITE.longitude);
+  check('the constellation is 24 satellites, some above the mask', sky.length === 24 && sky.filter((v) => v.elevationDeg >= 10).length >= 4);
+  const crown = G.canopyProfile([{ x: 10, z: 0, h: 9, r: 3 }], 0, 0);
+  check('a crown masks only up to the elevation it reaches', G.canopyOpacity(crown, 90, 10) > 0.7 && G.canopyOpacity(crown, 90, 60) === 0 && G.canopyOpacity(crown, 270, 10) === 0);
+
+  const fa = new FieldAnalysis(field, meta);
+  const epoch = Date.UTC(2026, 9, 1, 1, 30) / 1000;
+  const open = spec.stations.map((s) => fa.gnssAt(s.x, s.z, epoch, YANGPYEONG_SITE));
+  check('every bay in its clearing gets a position fix', open.every((g) => g.code >= 2), open.map((g) => `${g.fix}/${g.used}`).join(' '));
+  const tr = fa.crowns[400];
+  const under = fa.gnssAt(tr.x + 0.4, tr.z + 0.4, epoch, YANGPYEONG_SITE);
+  check('under a crown the fix is lost to the canopy', under.code < 2 && under.canopy_blocked > 0, `${under.fix} · ${under.canopy_blocked} canopy-blocked`);
+  check("the twin's authored trees count as crowns", fa.crowns.length === fa.canopy.stands + 13, `${fa.crowns.length} crowns`);
+}
+
+/* ---- the sun over 양평 ---------------------------------------------------- */
+{
+  const S = await import('../src/world/Sun.js');
+  const site = S.YANGPYEONG_SITE;
+  const june = S.dayOfYear(2026, 6, 21);
+  const dec = S.dayOfYear(2026, 12, 21);
+  const noonJ = S.solarPosition(site, june, S.solarNoonMinute(site, june));
+  const noonD = S.solarPosition(site, dec, S.solarNoonMinute(site, dec));
+  // 90 - latitude +/- 23.44 is the textbook meridian altitude at the solstices.
+  check('solstice noon altitude matches 90 - lat + 23.44', Math.abs(noonJ.altitudeDeg - (90 - site.latitude + 23.44)) < 0.3, `${noonJ.altitudeDeg.toFixed(2)}°`);
+  check('...and 90 - lat - 23.44 in December', Math.abs(noonD.altitudeDeg - (90 - site.latitude - 23.44)) < 0.3, `${noonD.altitudeDeg.toFixed(2)}°`);
+  check('the noon sun is due south', Math.abs(noonJ.azimuthDeg - 180) < 1.5 && noonJ.direction[2] > 0.2, `az ${noonJ.azimuthDeg.toFixed(1)}`);
+  // Korea runs ~30 minutes ahead of its sun: solar noon at 127.5 E is ~12:30 KST.
+  const sn = S.solarNoonMinute(site, S.dayOfYear(2026, 4, 15));
+  check('solar noon at 127.5° E falls near 12:30 KST', sn > 12 * 60 + 20 && sn < 12 * 60 + 35, S.formatClock(sn));
+  const morning = S.solarPosition(site, june, 7 * 60);
+  check('a June morning sun is in the east', morning.azimuthDeg > 60 && morning.azimuthDeg < 100 && morning.direction[0] > 0.5, `az ${morning.azimuthDeg.toFixed(0)}`);
+  check('clear noon is ~100 klx, civil twilight a few lux', S.illuminanceLux(noonJ.altitudeDeg, 0) > 9e4 && Math.abs(S.illuminanceLux(-6, 0) - 3.4) < 0.01);
+  check('EO verdict is GO at noon and NO-GO at night', S.opticalImpact(9e4, 420).verdict === 'GO' && S.opticalImpact(0.01, 420).verdict === 'NO_GO');
+  const q = new URLSearchParams('date=2026-12-21&time=16:40');
+  const c = S.fieldClock(q, Date.now());
+  check('the URL sets the field clock', c.date === '2026-12-21' && c.minute === 1000 && c.source === 'query');
+
+  const live = new TerrainSite({}, YANGPYEONG);
+  live.setConditions('clear', { emit: false });
+  live.setClock({ date: '2026-06-21', minute: 12 * 60 + 30 }, { emit: false });
+  const hi = live.lighting.sun;
+  live.setClock({ date: '2026-12-21', minute: 16 * 60 + 50 }, { emit: false });
+  const lo = live.lighting.sun;
+  check('a low winter sun is weaker and lower than a summer noon', lo.intensity < hi.intensity && lo.dir[1] < hi.dir[1], `${hi.intensity.toFixed(2)} -> ${lo.intensity.toFixed(2)}`);
+  check('the key light never comes from under the ground', lo.dir[1] > 0.1);
+  live.setClock({ minute: 23 * 60 }, { emit: false });
+  check('a daytime preset at midnight goes dark', live.lighting.sun.intensity < hi.intensity * 0.3 && live.sunSnapshot().daylight === 'night', `${live.lighting.sun.intensity.toFixed(2)}`);
+  const snap = live.sunSnapshot();
+  check('the sun is recordable', typeof snap.sun_alt_deg === 'number' && typeof snap.lux === 'number' && snap.clock === '23:00' && !!snap.optical, JSON.stringify(snap));
+}
+
+/* ---- the season on the wood --------------------------------------------- */
+{
+  const S = await import('../src/world/Sun.js');
+  const { FieldAnalysis } = await import('../src/world/FieldAnalysis.js');
+  const jan = S.dayOfYear(2026, 1, 15);
+  const jul = S.dayOfYear(2026, 7, 15);
+  const oct = S.dayOfYear(2026, 10, 25);
+  check('a broadleaf wood is bare in January and in full leaf in July', S.foliageDensityAt(jan) === 0.34 && S.foliageDensityAt(jul) === 1, `${S.foliageDensityAt(jan)} / ${S.foliageDensityAt(jul)}`);
+  check('late October is turning, not bare', S.foliageDensityAt(oct) > 0.5 && S.foliageDensityAt(oct) < 1 && S.seasonAt(oct).id === 'autumn', S.foliageDensityAt(oct).toFixed(2));
+  check('an August noon is hotter than a January dawn at 양평', S.temperatureAt(S.dayOfYear(2026, 8, 1), 70, 0.1) > 28 && S.temperatureAt(jan, -5, 0.1) < -5, `${S.temperatureAt(S.dayOfYear(2026, 8, 1), 70, 0.1).toFixed(1)} / ${S.temperatureAt(jan, -5, 0.1).toFixed(1)} C`);
+
+  const fa = new FieldAnalysis(field, meta);
+  // The bay whose link to the relay crosses the most wood.
+  const wooded = spec.stations.map((st) => ({ st, l: fa.linkToRelay(st.x, st.z) })).sort((a, b) => b.l.foliageM - a.l.foliageM)[0];
+  const summer = wooded.l.quality;
+  fa.setFoliage(S.foliageDensityAt(jan));
+  const winter = fa.linkToRelay(wooded.st.x, wooded.st.z).quality;
+  check('the bare winter wood costs the radio less than the wood in leaf', winter > summer, `${summer} -> ${winter} through ${wooded.l.foliageM.toFixed(0)} m of crowns`);
+  const epoch = Date.UTC(2026, 0, 15, 3) / 1000;
+  const tr = fa.crowns[400];
+  fa.setFoliage(1);
+  const leafy = fa.gnssAt(tr.x + 3, tr.z + 3, epoch, S.YANGPYEONG_SITE);
+  fa.setFoliage(0.34);
+  const bare = fa.gnssAt(tr.x + 3, tr.z + 3, epoch, S.YANGPYEONG_SITE);
+  check('a bare canopy hides fewer satellites', bare.canopy_blocked <= leafy.canopy_blocked && bare.used >= leafy.used, `${leafy.used}/${leafy.canopy_blocked} -> ${bare.used}/${bare.canopy_blocked} used/canopy-blocked`);
+
+  const live = new TerrainSite({}, YANGPYEONG);
+  live.field = field;
+  live.meta = meta;
+  live._buildAnalysis();
+  live.setClock({ date: '2026-01-15', minute: 630 }, { emit: false });
+  const snap = live.sunSnapshot();
+  check('the clock sets the season on the analysis and the record', live.analysis.foliage === 0.34 && snap.season === 'winter' && snap.leaf_on === 0.34 && typeof snap.temperature_c === 'number', JSON.stringify({ season: snap.season, leaf_on: snap.leaf_on, t: snap.temperature_c }));
+}
+
+const failed = results.filter((r) => !r).length;
+console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
+process.exit(failed ? 1 : 0);

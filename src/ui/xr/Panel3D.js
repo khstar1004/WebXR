@@ -66,13 +66,16 @@ const glassFragment = /* glsl */ `
     float edge = exp(-pow((p - f) * 13.0, 2.0)) * (1.0 - step(0.998, anim));
 
     vec3 col = c.rgb;
-    col += accent * fres * (0.30 + 0.45 * focus);
-    col += vec3(0.055) * band * c.a;
-    col += accent * edge * 0.9;
+    // Keep the glass luminous at its silhouette, but leave the captured
+    // content carrying the visual weight. The active-window lift is a quiet
+    // blue edge rather than a full cyan wash over the scene.
+    col += accent * fres * (0.22 + 0.34 * focus);
+    col += vec3(0.045) * band * c.a;
+    col += accent * edge * 0.72;
 
     float a = c.a;
-    a += fres * 0.12 * step(0.03, c.a);
-    a = min(a, 1.0) * reveal + edge * 0.35 * step(0.03, c.a);
+    a += fres * 0.09 * step(0.03, c.a);
+    a = min(a, 1.0) * reveal + edge * 0.28 * step(0.03, c.a);
 
     gl_FragColor = vec4(col, clamp(a, 0.0, 1.0) * opacity);
     #include <colorspace_fragment>
@@ -99,7 +102,9 @@ export class Panel3D {
     // A bare panel has no title bar, close button or drag rail -- for the
     // wrist menu, which is pinned to your arm and cannot be moved anywhere.
     this.bare = !!o.bare;
-    // Stamped on the case: what this panel is, and what it is bolted to.
+    // Kept as lightweight provenance metadata for the footer; the surface
+    // itself stays clean so it reads as a floating window rather than a box of
+    // field hardware.
     this.serial = o.serial || `PNL-${this.id.slice(0, 3).toUpperCase()}`;
     this.callsign = o.callsign || `${BRAND.code} / AR-07`;
     this.scale = 1;
@@ -185,15 +190,16 @@ export class Panel3D {
         opacity: 0.5,
       }),
     );
-    this.glow.scale.set(1.055, 1.075, 1);
+    this.glow.scale.set(1.032, 1.048, 1);
     this.glow.position.z = -0.004;
     this.glow.renderOrder = 18;
 
-    // Seen from behind a window is an opaque slab, not a mirrored UI.
+    // A pale back sheet keeps light windows legible over high-detail terrain;
+    // it is still translucent enough that the window feels spatial, not flat.
     this.back = new THREE.Mesh(
       geo,
       new THREE.MeshBasicMaterial({
-        color: 0x070b10,
+        color: 0xe9eef4,
         transparent: true,
         opacity: 0.82,
         side: THREE.BackSide,
@@ -207,6 +213,11 @@ export class Panel3D {
     this.group.visible = false;
     this.visible = false;
     this.focused = false;
+    // Placement is view-relative only at the moment a panel opens. It is then
+    // room-anchored, so the close control does not move away while the user is
+    // aiming at it or turning their head.
+    this.pinned = !!o.pinned;
+    this._viewPose = null;
     this._focusK = 0;
     this._anim = 0; // 0 closed .. 1 open
     this._lift = 0; // 1 while the window is in hand
@@ -219,7 +230,14 @@ export class Panel3D {
   /* ---- lifecycle ---------------------------------------------------- */
 
   open() {
-    if (this.visible) return this;
+    // A secondary camera may temporarily hide the spatial-ui root while it
+    // renders a feed. Reassert the child visibility when an already-open
+    // window is reused so that a feed pass can never leave a blank window
+    // behind on the main view.
+    if (this.visible) {
+      this.group.visible = true;
+      return this;
+    }
     this.visible = true;
     this.group.visible = true;
     this.onOpen?.();
@@ -327,6 +345,9 @@ export class Panel3D {
       if (Math.abs(want - this._anim) < 0.004) this._anim = want;
       if (this._anim === 0) this.group.visible = false;
     }
+    // Recover from a render pass or an external scene culler briefly hiding
+    // this child. The source of truth for a panel's lifecycle is `visible`.
+    if (this.visible && !this.group.visible) this.group.visible = true;
     if (!this.group.visible) return;
 
     // Focus and lift are eased rather than switched, so picking a window up is
@@ -345,8 +366,8 @@ export class Panel3D {
     } else {
       this.mat.opacity = e;
     }
-    this.glow.material.opacity = e * (0.42 + 0.3 * this._focusK + 0.25 * this._lift);
-    this.back.material.opacity = (Panel3D.highContrast ? 0.97 : 0.82) * e;
+    this.glow.material.opacity = e * (0.28 + 0.2 * this._focusK + 0.16 * this._lift);
+    this.back.material.opacity = (Panel3D.highContrast ? 0.96 : 0.72) * e;
 
     this._blink = (this._blink + dt) % 1.06;
     this.tick?.(dt, t);
@@ -380,13 +401,11 @@ export class Panel3D {
   }
 
   /**
-   * The case: body plate, stencilled nameplate, bolted corners, handling strip.
+   * The shared frosted window shell: soft edge, translucent graphite surface,
+   * quiet header, and a small grab handle.
    *
-   * The window is meant to read as a panel bolted into the robot's own console
-   * rather than as a browser card floating in a room -- so it is built the way
-   * that hardware is built. Rivets at the corners, a knurled rail you actually
-   * grab, a serial plate, and a handling line along the bottom that says what
-   * this is and when it was stamped.
+   * The interaction affordances remain spatially clickable, but the chrome no
+   * longer competes with the captured scene behind it.
    */
   chrome(d) {
     const g = this.g;
@@ -394,98 +413,100 @@ export class Panel3D {
     const H = this.H;
     const bw = W - M * 2;
     const bh = H - M * 2;
-    const R = 12; // field equipment has small radii, not phone radii
+    const R = 24;
 
-    // drop shadow
+    // A soft shadow makes the sheet feel suspended without adding a heavy
+    // black outline around every pixel of the content.
     g.save();
-    g.shadowColor = 'rgba(0,0,0,0.6)';
-    g.shadowBlur = 26;
-    g.shadowOffsetY = 9;
-    d.fillRR(M, M, bw, bh, R, 'rgba(0,0,0,0.9)');
+    g.shadowColor = 'rgba(19,34,54,0.22)';
+    g.shadowBlur = 32;
+    g.shadowOffsetY = 12;
+    d.fillRR(M, M, bw, bh, R, 'rgba(17,31,48,0.16)');
     g.restore();
 
-    // body: olive gunmetal, lit from above
+    // Soft white glass, with a cool lower edge and enough translucency to
+    // preserve depth without sacrificing text contrast.
     const grad = g.createLinearGradient(0, M, 0, H - M);
-    grad.addColorStop(0, 'rgba(46,51,42,0.94)');
-    grad.addColorStop(0.06, C.glass0);
-    grad.addColorStop(0.72, C.glass0);
+    grad.addColorStop(0, 'rgba(255,255,255,0.98)');
+    grad.addColorStop(0.08, C.glass0);
+    grad.addColorStop(0.70, 'rgba(245,248,251,0.94)');
     grad.addColorStop(1, C.glass1);
     d.fillRR(M, M, bw, bh, R, grad);
 
-    // instrument wash out of the top-left corner
-    const rad = g.createRadialGradient(M + 90, M + 40, 10, M + 90, M + 40, bw * 0.85);
-    rad.addColorStop(0, rgba(this.accent, 0.13));
+    // Soft focus wash and a top-edge reflection sell the material without
+    // pretending a canvas texture can perform a real background blur.
+    const rad = g.createRadialGradient(M + 120, M + 20, 10, M + 120, M + 20, bw * 0.9);
+    rad.addColorStop(0, rgba(this.accent, 0.10));
     rad.addColorStop(1, rgba(this.accent, 0));
     d.fillRR(M, M, bw, bh, R, rad);
 
-    // machined edge: dark outer, bright inner bevel along the top
-    d.strokeRR(M + 0.5, M + 0.5, bw - 1, bh - 1, R, 'rgba(0,0,0,0.55)', 2.4);
+    d.strokeRR(M + 0.5, M + 0.5, bw - 1, bh - 1, R, 'rgba(22,37,56,0.18)', 1.8);
     d.strokeRR(
       M + 2, M + 2, bw - 4, bh - 4, R - 2,
       this.focused ? C.rimHot : C.rim,
-      this.focused ? 1.8 : 1.2,
+      this.focused ? 1.8 : 1.05,
     );
     g.save();
     d.rr(M + 2, M + 2, bw - 4, bh - 4, R - 2);
     g.clip();
-    d.fillRR(M, M + 3, bw, 1.2, 0, 'rgba(255,250,235,0.14)');
+    d.fillRR(M, M + 3, bw, 2.2, 0, 'rgba(255,255,255,0.12)');
 
     if (this.bare) {
       g.restore();
-      d.rivet(M + 12, M + 12, 4.5);
-      d.rivet(W - M - 12, M + 12, 4.5);
-      d.rivet(M + 12, H - M - 12, 4.5);
-      d.rivet(W - M - 12, H - M - 12, 4.5);
       return;
     }
 
-    // header well, slightly recessed from the body
-    d.fillRR(M + 2, M + 2, bw - 4, HEAD - 4, R - 2, 'rgba(0,0,0,0.28)');
+    // The title bar is a slightly denser glass layer, not a separate metal
+    // plate. It gives the user a stable place to grab without boxing in the
+    // content below it.
+    d.fillRR(M + 2, M + 2, bw - 4, HEAD - 4, R - 2, 'rgba(224,231,239,0.62)');
     const hair = g.createLinearGradient(M, 0, W - M, 0);
-    hair.addColorStop(0, rgba(this.accent, 0.8));
-    hair.addColorStop(0.5, rgba(this.accent, 0.22));
-    hair.addColorStop(1, 'rgba(150,140,105,0.05)');
-    d.fillRR(M + 2, M + HEAD - 2, bw - 4, 1.6, 0, hair);
+    hair.addColorStop(0, rgba(this.accent, 0.75));
+    hair.addColorStop(0.5, rgba(this.accent, 0.18));
+    hair.addColorStop(1, 'rgba(255,255,255,0.02)');
+    d.fillRR(M + 2, M + HEAD - 2, bw - 4, 1.4, 0, hair);
     g.restore();
 
     // ---- title bar ---------------------------------------------------
     d.hit('__drag', M, M, bw, HEAD); // the whole bar is the handle
     const cy = M + HEAD / 2;
 
-    d.lamp(this.x0 + 8, cy - (this.sub ? 9 : 0), true, this.accent, 5);
+    d.lamp(this.x0 + 8, cy - (this.sub ? 9 : 0), true, this.accent, 4.5);
     d.text(this.title, this.x0 + 26, cy - (this.sub ? 10 : 0), {
       size: 25,
       weight: 800,
       color: C.text,
-      track: 0.6,
+      track: 0.2,
       max: this.cw - 250,
     });
     if (this.sub) {
-      d.stencil(this.sub, this.x0 + 26, cy + 15, {
-        size: 14,
-        color: rgba(this.accent, 0.75),
-        track: 2.2,
+      d.text(this.sub, this.x0 + 26, cy + 15, {
+        size: 12,
+        weight: 700,
+        mono: true,
+        color: rgba(this.accent, 0.82),
+        track: 1.4,
         max: this.cw - 250,
       });
     }
 
-    // callsign + date-time group, stamped at the right of the header
-    const stampW = 176;
-    const sx = this.x1 - stampW - (this.closable ? 46 : 0);
-    d.plate(sx, cy - 20, stampW, 18, this.callsign || `${BRAND.code} / AR-07`, {
-      size: 11, color: C.sand, alpha: 0.75,
+    // Quiet metadata replaces the old stamped hardware plate.
+    const right = this.x1 - (this.closable ? 52 : 0);
+    d.text(this.callsign || `${BRAND.code} / AR-07`, right, cy - 8, {
+      size: 11, weight: 700, mono: true, track: 1.1, color: C.faint, align: 'right',
+      max: 210,
     });
-    d.text(dtg(), sx + stampW / 2, cy + 12, {
-      size: 12, weight: 700, mono: true, track: 1.4, color: C.faint, align: 'center',
+    d.text(dtg(), right, cy + 12, {
+      size: 11, weight: 600, mono: true, track: 1.1, color: C.faint, align: 'right',
     });
 
     if (this.closable) {
       const bx = this.x1 - 32;
-      const hot = d.hit('__close', bx - 8, cy - 20, 44, 40);
-      d.fillRR(bx - 4, cy - 15, 34, 30, 4, hot ? rgba(C.bad, 0.85) : 'rgba(0,0,0,0.35)');
-      d.strokeRR(bx - 4, cy - 15, 34, 30, 4, hot ? rgba(C.bad, 1) : C.rim, 1.2);
-      g.strokeStyle = hot ? '#12100c' : C.dim;
-      g.lineWidth = 2.4;
+      const hot = d.hit('__close', bx - 14, cy - 23, 54, 46);
+      d.fillRR(bx - 4, cy - 15, 36, 30, 15, hot ? rgba(C.bad, 0.18) : 'rgba(19,34,54,0.08)');
+      d.strokeRR(bx - 4, cy - 15, 36, 30, 15, hot ? rgba(C.bad, 0.85) : 'rgba(22,37,56,0.20)', 1.1);
+      g.strokeStyle = hot ? C.bad : C.dim;
+      g.lineWidth = 2.1;
       g.lineCap = 'round';
       g.beginPath();
       g.moveTo(bx + 5, cy - 6);
@@ -496,41 +517,29 @@ export class Panel3D {
       g.lineCap = 'butt';
     }
 
-    // ---- bottom rail: handling strip, grab rail, resize corner --------
-    const railY = H - M - 40;
-    d.fillRR(M + 2, railY - 6, bw - 4, 1, 0, C.line);
+    // ---- bottom rail: unobtrusive grab handle + resize corner --------
+    const railY = H - M - 33;
+    d.fillRR(M + 2, railY - 9, bw - 4, 1, 0, C.line);
 
-    // handling / provenance line. A training rig says so, in the place real
-    // equipment carries its handling caveat.
-    d.text(`// 훈련 시뮬레이션 · UNCLASSIFIED · ${this.serial || 'PNL'} //`, M + 16, H - M - 14, {
-      size: 12, weight: 700, mono: true, track: 1.5, color: 'rgba(160,156,134,0.45)',
-    });
-
-    const hotDrag = d.hit('__drag2', M + 40, railY - 4, bw - 80, 34);
-    const pw = 150;
+    const hotDrag = d.hit('__drag2', M + 40, railY - 9, bw - 80, 32);
+    const pw = 132;
     const px = (W - pw) / 2;
-    // knurled grab rail: hazard striped when live under the pointer
+    // A single soft grab pill is legible at a glance and does not read as a
+    // warning stripe or piece of machinery.
     if (hotDrag) {
-      d.hazard(px, railY + 2, pw, 11, { color: this.accent, alpha: 0.85, pitch: 7, r: 2 });
+      d.fillRR(px, railY, pw, 12, 6, rgba(this.accent, 0.35));
+      d.strokeRR(px, railY, pw, 12, 6, rgba(this.accent, 0.92), 1.2);
     } else {
-      d.fillRR(px, railY + 2, pw, 11, 2, 'rgba(0,0,0,0.4)');
-      g.strokeStyle = 'rgba(232,227,210,0.28)';
-      g.lineWidth = 1.4;
-      for (let i = 0; i < 9; i++) {
-        const gx = Math.round(px + 10 + i * ((pw - 20) / 8)) + 0.5;
-        g.beginPath();
-        g.moveTo(gx, railY + 4);
-        g.lineTo(gx, railY + 11);
-        g.stroke();
-      }
+      d.fillRR(px, railY, pw, 12, 6, 'rgba(255,255,255,0.10)');
+      d.fillRR(px + 36, railY + 4, pw - 72, 4, 2, 'rgba(255,255,255,0.32)');
     }
 
     if (this.resizable) {
       const rx = this.x1 - 26;
-      const ry = railY - 2;
+      const ry = railY + 2;
       const hotR = d.hit('__resize', rx - 10, ry - 10, 46, 42);
-      g.strokeStyle = hotR ? this.accent : 'rgba(216,194,138,0.35)';
-      g.lineWidth = 2.4;
+      g.strokeStyle = hotR ? this.accent : 'rgba(73,91,113,0.42)';
+      g.lineWidth = 2.1;
       g.lineCap = 'round';
       for (let i = 0; i < 3; i++) {
         g.beginPath();
@@ -540,12 +549,6 @@ export class Panel3D {
       }
       g.lineCap = 'butt';
     }
-
-    // ---- bolted down ---------------------------------------------------
-    d.rivet(M + 14, M + 14);
-    d.rivet(W - M - 14, M + 14);
-    d.rivet(M + 14, H - M - 14);
-    d.rivet(W - M - 14, H - M - 14);
   }
 
   /** @abstract */

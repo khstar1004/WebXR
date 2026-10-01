@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TUNING, LAYOUT } from '../config.js';
+import { tryMove, nearestWalkable, Smoother } from './Locomotion.js';
 
 /**
  * Pointer-lock FPS controls for the headset-free preview.
@@ -41,6 +42,10 @@ export class DesktopControls {
     this._clickQueued = false;
     this._wheel = 0;
     this._listeners = {};
+    /** The eased walking velocity; see core/Locomotion.js. */
+    this._vel = new Smoother();
+    /** True on a frame the walk asked for a step the mask refused entirely. */
+    this.blocked = false;
 
     const dom = engine.renderer.domElement;
     this.dom = dom;
@@ -135,6 +140,21 @@ export class DesktopControls {
     this._walkable = fn;
   }
 
+  /**
+   * The ground under the feet, `fn(x, z) -> y`, on a site that has a
+   * hillside instead of a floor. The rig's y follows it every frame, so
+   * every other writer of the rig's position can keep leaving y alone.
+   */
+  setGround(fn) {
+    this._ground = fn;
+  }
+
+  _settle() {
+    if (!this._ground) return;
+    const p = this.engine.rig.position;
+    p.y = this._ground(p.x, p.z);
+  }
+
   lock() {
     this.dom.requestPointerLock?.();
   }
@@ -182,13 +202,11 @@ export class DesktopControls {
     const sway = Math.sin(this._bobT * 5.5) * 0.012 * this._bobAmt;
     camera.rotation.set(this.pitch, 0, sway);
     camera.position.y = eye + bob;
+    this._settle();
 
-    if (!this.locked) return;
-
-    const k = this.keys;
+    const k = this.locked ? this.keys : EMPTY;
     let fwd = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
     let str = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
-    if (!fwd && !str) return;
 
     const running = (k.has('ShiftLeft') || k.has('ShiftRight')) && this.crouch < 0.5;
     const speed = THREE.MathUtils.lerp(
@@ -196,37 +214,80 @@ export class DesktopControls {
       TUNING.crouchSpeed,
       this.crouch,
     );
-    this._bobAmt = Math.min(1, (this._bobAmt || 0) + dt * 7) * (running ? 1.5 : 1);
     const len = Math.hypot(fwd, str) || 1;
     fwd /= len;
     str /= len;
 
-    const dir = new THREE.Vector3(str, 0, -fwd).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
-    const step = speed * dt;
+    // What the keys ask for, in the world, then eased: a walk that starts and
+    // stops over a few frames rather than switching. The bob follows the
+    // eased speed, so it fades out with the last step instead of cutting.
+    _dir.set(str, 0, -fwd).applyAxisAngle(_UP, this.yaw);
+    const [vx, vz] = this._vel.update(dt, _dir.x * speed, _dir.z * speed);
+    const moving = Math.hypot(vx, vz);
+    if (moving < 0.02) return;
+    this._bobAmt = Math.min(1, (this._bobAmt || 0) + dt * 7 * (moving / speed)) * (running ? 1.5 : 1);
+
     const px = rig.position.x;
     const pz = rig.position.z;
-
-    // Move each axis separately so a diagonal into a wall slides along it
-    // instead of stopping dead. Cheap, and it is the difference between an
-    // office you can walk and one you get stuck in every doorway.
+    // Uphill is slower and downhill a little faster, by the grade under the
+    // next few steps. Not a physics model; the recorded pace on a slope
+    // should look like a person's, and a person does not climb at 3 m/s.
+    const grade = slopeFactor(this._ground, px, pz, vx, vz);
     const ok = this.freeMove ? null : this._walkable;
-    const nx = px + dir.x * step;
-    const nz = pz + dir.z * step;
-    rig.position.x = !ok || ok(nx, pz) ? nx : px;
-    rig.position.z = !ok || ok(rig.position.x, nz) ? nz : pz;
+
+    // Standing somewhere the mask forbids -- a reload, a teleport into a
+    // trunk -- would leave every step refused. Step out to the nearest open
+    // ground first, and say nothing: it is a metre at most.
+    if (ok && !ok(px, pz)) {
+      const out = nearestWalkable(ok, px, pz, 3, 0.25);
+      if (out) {
+        rig.position.x = out.x;
+        rig.position.z = out.z;
+      }
+    }
+    // The step itself, or the nearest the mask allows: along one axis, then
+    // deflected round whatever is in the way. A trunk met at an angle is
+    // walked round; a wall is slid along.
+    const m = tryMove(ok, rig.position.x, rig.position.z, vx * dt * grade, vz * dt * grade);
+    rig.position.x = m.x;
+    rig.position.z = m.z;
+    this.blocked = !m.moved;
 
     // The rectangle still backstops it: the mask has no opinion outside the
     // building, and neither does the floor.
     const b = this.bounds;
     rig.position.x = THREE.MathUtils.clamp(rig.position.x, b.x0, b.x1);
     rig.position.z = THREE.MathUtils.clamp(rig.position.z, b.z0, b.z1);
+    this._settle();
   }
 
   teleport(x, z, lookAtX, lookAtZ) {
     this.engine.rig.position.set(x, 0, z);
+    this._vel.reset();
+    this._settle();
     if (lookAtX !== undefined) {
       // forward = (-sin yaw, 0, -cos yaw) must point at the look-at target
       this.yaw = Math.atan2(x - lookAtX, z - lookAtZ);
     }
   }
+}
+
+const EMPTY = new Set();
+const _dir = new THREE.Vector3();
+const _UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * How much a grade slows a walk: 1 on the flat, about 0.55 on a 30 % climb,
+ * up to 1.12 going down. The grade is read a couple of metres ahead so a
+ * single bump does not stutter the pace.
+ *
+ * @param {((x:number,z:number)=>number)|null} ground
+ */
+export function slopeFactor(ground, x, z, dx, dz, look = 2.0) {
+  if (!ground) return 1;
+  const len = Math.hypot(dx, dz) || 1;
+  const ax = x + (dx / len) * look;
+  const az = z + (dz / len) * look;
+  const grade = (ground(ax, az) - ground(x, z)) / look;
+  return THREE.MathUtils.clamp(1 - 1.5 * grade, 0.55, 1.12);
 }

@@ -58,16 +58,30 @@ function chevronTexture() {
  * points after simplification, and twenty draw calls of two triangles each is
  * the kind of thing that quietly costs more than everything it guides you to.
  */
-function ribbonGeometry(points, width, y) {
+function ribbonGeometry(points, width, y, groundAt = null) {
   const half = width / 2;
   const pos = [];
   const uv = [];
   const idx = [];
   let run = 0;
 
+  // On a hillside the strip has to follow the ground between the solver's
+  // corners, or it cuts through every rise: resample at a metre.
+  if (groundAt) {
+    const dense = [points[0]];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1])));
+      for (let k = 1; k <= n; k++) dense.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
+    }
+    points = dense;
+  }
+
   const n = points.length;
   for (let i = 0; i < n; i++) {
     const [x, z] = points[i];
+    const yy = groundAt ? groundAt(x, z) + 0.05 : y;
     // The joint normal is the average of the two segment directions, which
     // keeps the strip a constant width round a corner instead of pinching.
     const a = points[Math.max(0, i - 1)];
@@ -79,8 +93,8 @@ function ribbonGeometry(points, width, y) {
     dz /= len;
     if (i > 0) run += Math.hypot(x - points[i - 1][0], z - points[i - 1][1]);
     const u = run / width;
-    pos.push(x - dz * half, y, z + dx * half);
-    pos.push(x + dz * half, y, z - dx * half);
+    pos.push(x - dz * half, yy, z + dx * half);
+    pos.push(x + dz * half, yy, z - dx * half);
     uv.push(u, 0, u, 1);
     if (i < n - 1) {
       const k = i * 2;
@@ -106,8 +120,9 @@ export class Wayfinding {
    * @param {Array<{x:number,z:number}>} opts.stations
    * @param {Array<object>} opts.tasks task specs, for titles and colours
    * @param {number} opts.floorY
+   * @param {(x:number,z:number)=>number} [opts.groundAt] the terrain, if there is one
    */
-  constructor(parent, { legs, stations, tasks, floorY = 0 }) {
+  constructor(parent, { legs, stations, tasks, floorY = 0, groundAt = null }) {
     this.root = new THREE.Group();
     this.root.name = 'wayfinding';
     parent.add(this.root);
@@ -138,7 +153,7 @@ export class Wayfinding {
       // dimmed independently.
       mat.map = this.tex.clone();
       mat.map.needsUpdate = true;
-      const mesh = new THREE.Mesh(ribbonGeometry(pts, RIBBON_W, y), mat);
+      const mesh = new THREE.Mesh(ribbonGeometry(pts, RIBBON_W, y, groundAt), mat);
       mesh.name = 'guide_leg_' + i;
       mesh.renderOrder = 2;
       mesh.userData.isLabel = true; // never merge: the material animates
@@ -156,7 +171,9 @@ export class Wayfinding {
       const sn = Math.sin(st.rot || 0);
       const ox = -1.45;
       const oz = -1.05;
-      g.position.set(st.x + ox * c + oz * sn, floorY, st.z - ox * sn + oz * c);
+      const tx = st.x + ox * c + oz * sn;
+      const tz = st.z - ox * sn + oz * c;
+      g.position.set(tx, groundAt ? groundAt(tx, tz) : floorY, tz);
       g.name = 'totem_' + i;
 
       const mast = new THREE.Mesh(

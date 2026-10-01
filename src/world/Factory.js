@@ -129,6 +129,77 @@ function bayDecal(index, title, en, w = 5.2, d = 4.2) {
   return m;
 }
 
+/**
+ * The ground sheet under a field station: olive tarp, hazard tape border, the
+ * station number and name stencilled on. Drawn a hair above the pad so the
+ * levelled ground shows through nothing but the tarp.
+ */
+function fieldMat(index, title, en, w = 3.6, d = 3.6) {
+  const cv = document.createElement('canvas');
+  cv.width = 768;
+  cv.height = Math.round((768 * d) / w);
+  const g = cv.getContext('2d');
+  const H = cv.height;
+  g.fillStyle = '#3f4a35';
+  g.fillRect(0, 0, 768, H);
+  // weave and wear
+  for (let i = 0; i < 4200; i++) {
+    g.fillStyle = `rgba(${Math.random() > 0.5 ? '255,255,235' : '0,0,0'},${Math.random() * 0.06})`;
+    g.fillRect(Math.random() * 768, Math.random() * H, 1 + Math.random() * 3, 1 + Math.random() * 2);
+  }
+  for (let i = 0; i < 10; i++) {
+    const x = Math.random() * 768;
+    const y = Math.random() * H;
+    const r = 30 + Math.random() * 90;
+    const grd = g.createRadialGradient(x, y, 0, x, y, r);
+    grd.addColorStop(0, 'rgba(60,48,30,.22)');
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // hazard tape
+  g.save();
+  g.lineWidth = 16;
+  g.strokeStyle = '#d8b530';
+  g.setLineDash([34, 22]);
+  g.strokeRect(18, 18, 768 - 36, H - 36);
+  g.restore();
+  // seam lines
+  g.strokeStyle = 'rgba(0,0,0,.18)';
+  g.lineWidth = 2;
+  for (let i = 1; i < 4; i++) {
+    g.beginPath();
+    g.moveTo((768 / 4) * i, 0);
+    g.lineTo((768 / 4) * i, H);
+    g.stroke();
+  }
+  g.fillStyle = 'rgba(232,227,210,.28)';
+  g.font = '900 250px "SF Mono",ui-monospace,Consolas,monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(String(index).padStart(2, '0'), 384, H * 0.44);
+  g.fillStyle = 'rgba(232,227,210,.7)';
+  g.font = '800 44px "Pretendard","Noto Sans KR",system-ui,sans-serif';
+  g.fillText(title, 384, H * 0.74);
+  g.fillStyle = 'rgba(216,181,48,.8)';
+  g.font = '600 24px "SF Mono",ui-monospace,Consolas,monospace';
+  g.fillText(en, 384, H * 0.85);
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, d),
+    new THREE.MeshStandardMaterial({ map: tex, roughness: 0.96, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1 }),
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = 0.012;
+  m.receiveShadow = true;
+  m.renderOrder = 1;
+  m.userData.isLabel = true;
+  return m;
+}
+
 /** Collapse N identical boxes into one draw call. */
 function instanced(geo, material, positions) {
   const m = new THREE.InstancedMesh(geo, material, positions.length);
@@ -162,6 +233,8 @@ export class Station {
     this.id = spec.id;
     this.index = spec.index;
     this.compact = !!opts.compact;
+    /** A field station: a tarp on levelled ground instead of a booth in an office. */
+    this.field = !!opts.field;
     this.group = new THREE.Group();
     this.group.name = 'station_' + spec.id;
 
@@ -186,7 +259,7 @@ export class Station {
     if (this.compact) return this.buildBooth();
 
     const K = 1;
-    g.add(bayDecal(this.index, s.title, s.en, 5.2, 4.2));
+    g.add(bayDecal(this.index, s.title, `${s.mission?.officialId || ''} ${s.en}`.trim(), 5.2, 4.2));
 
     const frameX = 2.3;
     const frameH = 3.0;
@@ -202,7 +275,7 @@ export class Station {
       width: 4.05,
       height: 0.95,
       color: '#e6edf4',
-      sub: `${String(this.index).padStart(2, '0')}  ${s.en}`,
+      sub: `${s.mission?.officialId || String(this.index).padStart(2, '0')}  ${s.en}`,
       accent: s.color || '#39d98a',
       bg: '#0d1319',
       px: 300,
@@ -270,17 +343,28 @@ export class Station {
     const s = this.spec;
     const accent = new THREE.Color(s.color || '#39d98a');
 
-    // a painted number on the floor instead of a hazard-taped rectangle
-    const num = makeLabel(String(this.index).padStart(2, '0'), {
-      width: 0.44,
-      height: 0.36,
-      color: 'rgba(255,255,255,.32)',
-      px: 200,
-      font: 800,
-    });
-    num.rotation.x = -Math.PI / 2;
-    num.position.set(-1.28, 0.006, 1.05);
-    g.add(num);
+    if (this.field) {
+      // A ground sheet pegged out over the levelled pad, with the station
+      // number stencilled on it: what a field station is before anything is
+      // unloaded onto it. Hazard tape round the edge, four stakes.
+      g.add(fieldMat(this.index, s.title, `${s.mission?.officialId || ''} ${s.en}`.trim(), 3.6, 3.6));
+      const stake = mat(0x4a4036, 0.85, 0.1);
+      for (const [x, z] of [[-1.75, -1.75], [1.75, -1.75], [-1.75, 1.75], [1.75, 1.75]]) {
+        g.add(cyl(0.022, 0.42, stake, x, 0.18, z));
+      }
+    } else {
+      // a painted number on the floor instead of a hazard-taped rectangle
+      const num = makeLabel(String(this.index).padStart(2, '0'), {
+        width: 0.44,
+        height: 0.36,
+        color: 'rgba(255,255,255,.32)',
+        px: 200,
+        font: 800,
+      });
+      num.rotation.x = -Math.PI / 2;
+      num.position.set(-1.28, 0.006, 1.05);
+      g.add(num);
+    }
 
     // sign post behind the desk, with the status band across its head
     const postH = 1.98;
@@ -294,7 +378,7 @@ export class Station {
       width: 1.66,
       height: 0.38,
       color: '#e9eef4',
-      sub: `${String(this.index).padStart(2, '0')}   ${s.en}`,
+      sub: `${s.mission?.officialId || String(this.index).padStart(2, '0')}   ${s.en}`,
       bg: '#11161c',
       px: 320,
     });
@@ -317,11 +401,13 @@ export class Station {
 
     // A stool per booth: cheap once merged, and it is what makes a row of
     // workstations look staffed rather than staged. The task lamp is added with
-    // the bench, since it has to stand on one.
-    const st = stool();
-    st.position.set(1.02, 0, 0.72);
-    st.rotation.y = -0.5;
-    g.add(st);
+    // the bench, since it has to stand on one. Nobody sits at a field station.
+    if (!this.field) {
+      const st = stool();
+      st.position.set(1.02, 0, 0.72);
+      st.rotation.y = -0.5;
+      g.add(st);
+    }
 
     this.root = new THREE.Group();
     this.root.name = 'stationRoot_' + this.id;
@@ -537,8 +623,16 @@ export class Factory {
     // shadows plus a soft fill -- no fake high-bay fixtures, no dark hangar
     // hemisphere fighting the office's white walls.
     if (this.site) {
-      this.root.add(new THREE.HemisphereLight(0xf0f4f8, 0x6b6259, 1.0));
-      const key = new THREE.DirectionalLight(0xfff4e2, 1.35);
+      // Outdoors the site says what the sky is doing (see Terrain.lighting):
+      // a sun and a sky hemisphere in the weather's colour. Indoors, a warm
+      // key for contact shadows and a soft fill under the office's own look.
+      const L = this.site.lighting || null;
+      const hemi = L
+        ? new THREE.HemisphereLight(L.hemi.sky, L.hemi.ground, L.hemi.intensity)
+        : new THREE.HemisphereLight(0xf0f4f8, 0x6b6259, 1.0);
+      this.root.add(hemi);
+      this.hemisphereLight = hemi;
+      const key = new THREE.DirectionalLight(L ? L.sun.color : 0xfff4e2, L ? L.sun.intensity : 1.35);
       key.position.set(-18, 7, -1);
       key.castShadow = true;
       // 1024, not 2048, and a 10 m box rather than 14. Because the box follows
@@ -560,10 +654,13 @@ export class Factory {
       // covers the building at uselessly low resolution or covers one room and
       // leaves the other seven bays with no contact shadow at all. Move the box
       // with the operator instead and keep it small: see `followLight()`.
-      this.lightOffset = new THREE.Vector3(-7, 6, -3);
-      const fill = new THREE.DirectionalLight(0xd8e6f5, 0.5);
+      this.lightOffset = L
+        ? new THREE.Vector3(L.sun.dir[0], L.sun.dir[1], L.sun.dir[2]).multiplyScalar(12)
+        : new THREE.Vector3(-7, 6, -3);
+      const fill = new THREE.DirectionalLight(L ? L.hemi.sky : 0xd8e6f5, L ? 0.25 : 0.5);
       fill.position.set(6, 6, 8);
       this.root.add(fill);
+      this.fillLight = fill;
       return;
     }
 
@@ -780,16 +877,19 @@ export class Factory {
   buildStations(specs) {
     if (this.site) {
       const slots = this.site.spec.stations;
+      const field = this.site.spec.kind === 'terrain';
       specs.forEach((spec, i) => {
         const slot = slots[i % slots.length];
         const st = new Station(spec, [slot.x, slot.z], {
           rot: slot.rot,
           compact: true,
-          y: this.site.spec.floorY,
+          field,
+          // The levelled pad under a field station, the floor slab indoors.
+          y: this.site.groundY ? this.site.groundY(slot.x, slot.z) : this.site.spec.floorY,
         });
         this.root.add(st.group);
         this.stations.push(st);
-        dressStation(st);
+        dressStation(st, field ? 'field' : 'office');
         st.setState('idle');
       });
       return;

@@ -39,7 +39,7 @@ import { reapplyTriplanar } from './pbr.js';
  * @param {string} url  .hdr in public/hdri
  * @param {number} intensity
  */
-export async function loadEnvironment(engine, url, intensity = 0.5) {
+export async function loadEnvironment(engine, url, intensity = 0.5, { background = false, backgroundIntensity = 1, rotation = Math.PI * 0.35 } = {}) {
   const { RGBELoader } = await import('three/addons/loaders/RGBELoader.js');
   const hdr = await new RGBELoader().loadAsync(url);
   hdr.mapping = THREE.EquirectangularReflectionMapping;
@@ -47,14 +47,24 @@ export async function loadEnvironment(engine, url, intensity = 0.5) {
   const pmrem = new THREE.PMREMGenerator(engine.renderer);
   pmrem.compileEquirectangularShader();
   const env = pmrem.fromEquirectangular(hdr);
-  hdr.dispose();
   pmrem.dispose();
 
   engine.scene.environment = env.texture;
   engine.scene.environmentIntensity = intensity;
   // A captured probe carries the room's own orientation; turning it puts the
   // brightest part of the ceiling where this hall's key light actually is.
-  if (engine.scene.environmentRotation) engine.scene.environmentRotation.y = Math.PI * 0.35;
+  if (engine.scene.environmentRotation) engine.scene.environmentRotation.y = rotation;
+  if (background) {
+    // Outdoors the same capture is the sky itself: clouds, a sun, a horizon
+    // the gradient dome could only gesture at. Kept through XR sessions by
+    // the engine, which otherwise clears the background on entry.
+    engine.scene.background = hdr;
+    engine.scene.backgroundIntensity = backgroundIntensity;
+    if (engine.scene.backgroundRotation) engine.scene.backgroundRotation.y = rotation;
+    engine.skyBackground = hdr;
+  } else {
+    hdr.dispose();
+  }
   return env.texture;
 }
 
@@ -240,20 +250,22 @@ export class ContactShadows {
 
   /**
    * @param {number} floorY the plane objects rest on when they are not held
+   * @param {(x:number,z:number)=>number} [groundAt] the terrain under each object, if the floor is not flat
    */
-  update(floorY = 0) {
+  update(floorY = 0, groundAt = null) {
     let n = 0;
     for (const e of this.entries) {
       const o = e.object;
       if (!o.visible || o.parent === null) continue;
       o.getWorldPosition(this._p);
       const base = this._p.y - e.drop;
+      const floor = groundAt ? groundAt(this._p.x, this._p.z) : floorY;
       // Fade and shrink with height, so a carried object's shadow retreats the
       // way a real one does instead of following it around like a sticker.
-      const lift = Math.max(0, base - floorY);
+      const lift = Math.max(0, base - floor);
       if (lift > 1.2) continue;
       const k = 1 - Math.min(1, lift / 1.2);
-      this._p.y = floorY + 0.004 + n * 1e-5; // beat z-fighting between blobs
+      this._p.y = floor + 0.004 + n * 1e-5; // beat z-fighting between blobs
       this._s.set(e.w * (1 + lift * 0.55), 1, e.d * (1 + lift * 0.55));
       this._m.compose(this._p, _IDQ, this._s);
       this.mesh.setMatrixAt(n, this._m);

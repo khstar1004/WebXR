@@ -295,8 +295,10 @@ export class Spectator {
     _fwd.set(st.position.x - st.standPoint.x, 0, st.position.z - st.standPoint.z);
     if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, -1);
     _fwd.normalize();
-    this.camera.position.set(st.standPoint.x, 1.62, st.standPoint.z).addScaledVector(_fwd, -0.9 + 0.35 * k);
-    _target.set(st.position.x, 1.0, st.position.z);
+    // Eye height above the bay's own ground: a floor slab, or a levelled pad.
+    const gy = st.position.y || 0;
+    this.camera.position.set(st.standPoint.x, gy + 1.62, st.standPoint.z).addScaledVector(_fwd, -0.9 + 0.35 * k);
+    _target.set(st.position.x, gy + 1.0, st.position.z);
     this.camera.lookAt(_target);
   }
 

@@ -20,7 +20,7 @@
  *     menu row that only exists while recording; a tap still resets the eye
  *   - "next bay" lands the head at the stand point facing the bench
  *   - console windows paint at a fraction of their resolution without
- *     moving their hit boxes
+ *     moving their hit boxes, and stay room-anchored after opening
  *
  * Run from the page console:
  *   const t = await import('/dev/xr-smoke.js'); await t.run();
@@ -80,16 +80,19 @@ export async function run() {
     tick(2);
 
     /* ---- 2. analogue locomotion --------------------------------------- */
-    const p0 = E.rig.position.clone();
     axes.left[2] = 0;
     axes.left[3] = -1; // full forward
+    // The walk eases in over ~0.1 s (core/Locomotion.js); measure the steady pace.
+    tick(24);
+    const p0 = E.rig.position.clone();
     tick(72);
     const full = E.rig.position.clone().sub(p0).setY(0).length();
     check('full stick walks ~2.4 m/s', near(full, 2.4, 0.15), `${full.toFixed(2)} m in 1 s`);
     check('vignette closes while moving', A.comfort.mesh.visible === true);
 
-    const p1 = E.rig.position.clone();
     axes.left[3] = -0.5;
+    tick(24);
+    const p1 = E.rig.position.clone();
     tick(72);
     const half = E.rig.position.clone().sub(p1).setY(0).length();
     // deadzone remap: (0.5 - 0.15) / 0.85 of full speed
@@ -630,6 +633,17 @@ export async function run() {
     A.spatial.setPixelScale(1);
     cp.render();
     check('full scale restores the canvas', cp.cv.width === W0);
+
+    /* ---- 20b. window placement is stable while the head turns ------------ */
+    cp.open();
+    A.spatial.place(cp, { dist: 1.1 });
+    const parked = cp.group.position.clone();
+    E.rig.rotation.y += 0.45;
+    tick(8);
+    const drift = cp.group.position.distanceTo(parked);
+    check('opening pins a window in the room', cp.pinned === true);
+    check('window stays still while the head turns', drift < 1e-6, `${drift.toFixed(5)} m drift`);
+    cp.close();
 
     /* ---- leaving: yaw goes back to the desktop -------------------------- */
     E.rig.rotation.y = 1.1;

@@ -47,7 +47,7 @@ export class MonitorBridge {
    * @param {string} [o.name]
    * @param {number} [o.hz]
    */
-  constructor({ engine, logger, tasks, hands, net = null, spectator = null, name = '', hz = 10 }) {
+  constructor({ engine, logger, tasks, hands, net = null, spectator = null, name = '', hz = 10, site = null }) {
     this.engine = engine;
     this.logger = logger;
     this.tasks = tasks;
@@ -55,6 +55,8 @@ export class MonitorBridge {
     this.net = net;
     this.spectator = spectator;
     this.name = name;
+    /** Which map this page is collecting on, for the console framing it. */
+    this.site = site;
     this.interval = 1000 / hz;
     this.embedded = typeof window !== 'undefined' && window.parent && window.parent !== window;
     this._events = [];
@@ -155,6 +157,7 @@ export class MonitorBridge {
       t: kind,
       ts: Date.now(),
       mode: E.mode === 'xr' ? 'vr' : 'desktop',
+      site: this.site || null,
       recording: !!this.logger.recording || (!!remoteTask && !active),
       spectating,
       name: this.name,

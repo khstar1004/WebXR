@@ -14,6 +14,7 @@ const SUITES = [
   ['hud', [node, 'dev/hud-smoke.mjs']],
   ['paint', [node, 'dev/paint-smoke.mjs']],
   ['data', [node, 'dev/data-smoke.mjs']],
+  ['terrain', [node, 'dev/terrain-smoke.mjs']],
   ['party', [node, 'dev/party-smoke.mjs']],
   ...(quick
     ? []
@@ -22,6 +23,10 @@ const SUITES = [
         ['xr', [node, 'dev/page-smoke.mjs', 'dev/xr-smoke.js']],
         ['mp', [node, 'dev/page-smoke.mjs', 'dev/mp-smoke.js']],
         ['tasks', [node, 'dev/page-smoke.mjs', 'dev/tasks-smoke.js'], { SMOKE_BUDGET_MS: '400000' }],
+        // The field map, bare (no vegetation) so software GL keeps up.
+        ['field', [node, 'dev/page-smoke.mjs', 'dev/field-smoke.js'], { SMOKE_QUERY: 'site=yangpyeong&real=0&veg=0', SMOKE_BUDGET_MS: '500000' }],
+        // Synthetic RGB/depth/labels, with the trees (instance ids need them).
+        ['synth', [node, 'dev/page-smoke.mjs', 'dev/synth-smoke.js'], { SMOKE_QUERY: 'site=yangpyeong&real=0&veg=1', SMOKE_BUDGET_MS: '400000' }],
       ]),
 ];
 

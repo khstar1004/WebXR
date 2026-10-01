@@ -2,6 +2,7 @@ import { Panel3D } from '../Panel3D.js';
 import { gradeHistogram, GRADE_COLOR } from '../../../data/Quality.js';
 import { C, rgba } from '../ui2d.js';
 import { qualityReport } from '../../../data/Annotations.js';
+import { coverageMatrix } from '../../../data/Coverage.js';
 
 /**
  * 데이터셋 -- what the session has actually produced.
@@ -15,7 +16,7 @@ import { qualityReport } from '../../../data/Annotations.js';
 const ROW_H = 62;
 
 export class DatasetPanel extends Panel3D {
-  constructor({ store, logger, onOpenEpisode, onExport, onReplay, onToast }) {
+  constructor({ store, logger, specs = [], campaign = null, onOpenEpisode, onExport, onReplay, onToast }) {
     super({
       id: 'dataset',
       title: '데이터셋 · 수집 실적',
@@ -29,6 +30,8 @@ export class DatasetPanel extends Panel3D {
     });
     this.store = store;
     this.logger = logger;
+    this.specs = specs;
+    this.campaign = campaign;
     this.onOpenEpisode = onOpenEpisode;
     this.onExport = onExport;
     this.onReplay = onReplay;
@@ -54,6 +57,7 @@ export class DatasetPanel extends Panel3D {
     const grades = gradeHistogram(list);
     const usable = list.length - grades.X;
     const trainable = usable > 0 && done === list.length;
+    const coverage = this.campaign?.matrix || coverageMatrix(this.logger.archive || [], this.specs);
     const cards = [
       {
         label: '수집 실적',
@@ -62,7 +66,13 @@ export class DatasetPanel extends Panel3D {
         color: C.text,
         tab: C.accent,
       },
-      { label: '수집 플랫폼', value: S.dataset.robot, unit: '5 CHANNELS', color: C.text, tab: C.sand },
+      {
+        label: '수집 충족도',
+        value: `${coverage.evidenceUnits}/${coverage.targetUnits}`,
+        unit: `${coverage.readyTasks}/${coverage.rows.length} 임무 충족 · ${coverage.score}% · 칸당 ${coverage.target}회`,
+        color: coverage.score >= 80 ? C.ok : C.warn,
+        tab: coverage.score >= 80 ? C.ok : C.warn,
+      },
       // Say what the file is, not what it could become. It is JSONL until
       // `npm run to-lerobot` has been run over it.
       { label: '기록 포맷', value: 'JSONL', unit: '→ LEROBOT 변환기 동봉', color: C.text, tab: C.sand },
@@ -158,7 +168,7 @@ export class DatasetPanel extends Panel3D {
     const reports = list.map((a) => qualityReport(a));
     const mean = (i) =>
       reports.length ? reports.reduce((s, r) => s + r.rows[i].frac, 0) / reports.length : 0;
-    const labels = ['프롬프트 완성도', '영상 동기화', '관절 결측치', '판독 완료율'];
+    const labels = ['프롬프트 완성도', '프레임 동기화', '관절 결측치', '판독 완료율'];
     const colors = [C.ok, C.accent, C.ok, C.warn];
     labels.forEach((label, i) => {
       const f = mean(i);
@@ -172,7 +182,7 @@ export class DatasetPanel extends Panel3D {
     d.caption('기록 계보 · CHAIN', rightX + 18, ry + 26);
     const T = this.logger.totals;
     const lines = [
-      `● ${S.dataset.robot} / 5개 카메라 토픽 실시간 기록`,
+      `● ${S.dataset.robot} / 머리·손·물체·제어·환경 상태 동기 기록`,
       `↓ ${T.frames} frames · ${T.joints} joint samples`,
       `↓ tools/to-lerobot.mjs → LeRobot v2 (action 16-dim)`,
       `↓ 데이터셋 '${S.dataset.name}' 자동 생성`,

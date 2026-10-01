@@ -13,7 +13,7 @@ import { C, rgba } from '../ui2d.js';
  */
 
 export class CameraPanel extends Panel3D {
-  constructor({ multicam, logger, store }) {
+  constructor({ multicam, logger, store, onSynthetic = null, synthAuto = null }) {
     super({
       id: 'cameras',
       title: '센서 피드 (RGB-D)',
@@ -28,6 +28,10 @@ export class CameraPanel extends Panel3D {
     this.mc = multicam;
     this.logger = logger;
     this.store = store;
+    /** Field only: capture one RGB / depth / semantic / instance sample. */
+    this.onSynthetic = onSynthetic;
+    /** {label(), cycle()}: automatic synthetic capture while recording. */
+    this.synthAuto = synthAuto;
     this.main = 0;
     this._t = 0;
 
@@ -182,7 +186,16 @@ export class CameraPanel extends Panel3D {
     d.text(`${Math.round(1 / this.mc.rate)} Hz · RGB-D`, rx + 14, iy + 44, {
       size: 18, weight: 700, mono: true, color: C.ok,
     });
-    d.btn('cam:rate', rx + 14, iy + 60, rw - 28, 28, '샘플레이트', { size: 14 });
+    if (this.onSynthetic) {
+      // On the field the rate shares the row with the synthetic-frame capture.
+      const n = this.synthAuto ? 3 : 2;
+      const bw = (rw - 28 - 8 * (n - 1)) / n;
+      d.btn('cam:rate', rx + 14, iy + 60, bw, 28, '샘플레이트', { size: 13 });
+      d.btn('cam:synth', rx + 14 + (bw + 8), iy + 60, bw, 28, '합성 1장', { kind: 'primary', color: C.rust, size: 13 });
+      if (this.synthAuto) d.btn('cam:synthauto', rx + 14 + 2 * (bw + 8), iy + 60, bw, 28, this.synthAuto.label(), { size: 12 });
+    } else {
+      d.btn('cam:rate', rx + 14, iy + 60, rw - 28, 28, '샘플레이트', { size: 14 });
+    }
 
     // thumbnail strip: the quads sit on top, so the canvas only draws frames
     this.thumbRects.forEach((r, i) => {
@@ -221,6 +234,8 @@ export class CameraPanel extends Panel3D {
       this._syncQuads();
       return true;
     }
+    if (id === 'cam:synth') return !!this.onSynthetic?.();
+    if (id === 'cam:synthauto') return !!this.synthAuto?.cycle();
     if (id === 'cam:rate') {
       const steps = [1 / 4, 1 / 8, 1 / 15];
       const i = steps.findIndex((s) => Math.abs(s - this.mc.rate) < 1e-6);

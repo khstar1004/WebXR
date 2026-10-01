@@ -45,7 +45,11 @@ export class Audio {
     if (this.ctx && this._ambientOn && !this._ambient) this._startAmbient();
   }
 
-  /** Room tone on or off (off for a quiet exhibition floor, or for tests). */
+  /**
+   * Room tone on or off (off for a quiet exhibition floor, or for tests).
+   * `style` -- 'room' | 'field' | 'rain' -- picks what the tone is of; set it
+   * before turning the tone on.
+   */
   ambient(on) {
     this._ambientOn = !!on;
     if (!this.ctx) return;
@@ -92,6 +96,18 @@ export class Audio {
     const lfoGain = ctx.createGain();
     lfoGain.gain.value = 0.009;
     lfo.connect(lfoGain).connect(gain.gain);
+    // Outdoors the hum is wind: the band moves up into the trees and swells
+    // harder; in the rain a steady hiss sits on top of it.
+    const field = this.style === 'field' || this.style === 'rain';
+    if (field) {
+      low.frequency.value = 420;
+      hiss.frequency.value = this.style === 'rain' ? 3400 : 1800;
+      hiss.Q.value = this.style === 'rain' ? 0.4 : 0.8;
+      hissGain.gain.value = this.style === 'rain' ? 0.02 : 0.006;
+      gain.gain.setTargetAtTime(0.022, ctx.currentTime, 2.5);
+      lfo.frequency.value = 0.11;
+      lfoGain.gain.value = 0.014;
+    }
     src.connect(low).connect(gain).connect(this._master);
     src.connect(hiss).connect(hissGain).connect(this._master);
     src.start();
@@ -134,6 +150,26 @@ export class Audio {
       L.setPosition(px, py, pz);
       L.setOrientation(fx, fy, fz, ux, uy, uz);
     }
+  }
+
+  /** A short burst of filtered noise: the texture of a footfall. */
+  _noise(dur, gain, freq, q, type = 'bandpass', out = null) {
+    const ctx = this.ctx;
+    if (!ctx || this.muted) return;
+    const n = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    src.connect(f).connect(g).connect(out || this._master);
+    src.start();
   }
 
   _tone(freq, dur, type = 'sine', gain = 0.06, slide = 0, out = null) {
@@ -206,6 +242,20 @@ export class Audio {
       case 'footstep':
         // a soft thud, mostly felt: the floor is there
         this._tone(95, 0.07, 'sine', 0.045, -35, out);
+        break;
+      // The field's footsteps name the ground: gravel crunches, leaf litter
+      // rustles, mud takes the foot and lets it go late.
+      case 'footstep_road':
+        this._tone(80, 0.05, 'sine', 0.03, -30, out);
+        this._noise(0.06, 0.05, 2600, 0.7, 'bandpass', out);
+        break;
+      case 'footstep_terrain':
+        this._tone(90, 0.06, 'sine', 0.035, -35, out);
+        this._noise(0.09, 0.03, 1400, 0.5, 'bandpass', out);
+        break;
+      case 'footstep_mud':
+        this._tone(70, 0.1, 'sine', 0.05, -30, out);
+        this._noise(0.14, 0.028, 500, 0.9, 'lowpass', out);
         break;
       case 'detent':
         this._tone(1400, 0.02, 'square', 0.018, 0, out);

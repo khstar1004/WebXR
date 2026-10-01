@@ -46,35 +46,69 @@
 <div id="boot" class="overlay">
   <div class="boot-card">
     <div class="boot-tag">
-      PANGYO&nbsp;DATA&nbsp;COLLECTION&nbsp;FAB
-      <span class="boot-plate">PG-FAB · AR-07 · MLOPS</span>
-    </div>
-    <h1>판교 데이터 수집<br><span>FAB</span></h1>
-    <p class="boot-sub">판교 오피스 캡처 공간에 세운 로봇 학습 데이터 팹 · 8개 임무 베이<br>당신의 손동작이 로봇 학습 데이터가 됩니다</p>
-    <div class="boot-site">
-      <span class="bs-k">FACILITY</span><span>판교 데이터 수집 FAB</span>
-      <span class="bs-k">SITE</span><span>경기 성남시 판교 · 캡처 오피스 1F</span>
-      <span class="bs-k">LINE</span><span>BAY 01 – 08 · 70 m 동선</span>
+      <img class="boot-tag-logo" src="/brand/army-tiger-symbol-light.png" alt="" aria-hidden="true">
+      <span id="boot-tag-text">ARMY&nbsp;PHYSICAL&nbsp;AI&nbsp;ACTION&nbsp;FAB</span>
+      <span class="boot-plate" id="boot-plate">AR-07 · SITE SELECT</span>
     </div>
 
-    <div class="boot-brief">
-      <b>임무</b> &nbsp;팹 8개 베이에서 지정된 작업을 수행한다.<br>
-      <b>기록</b> &nbsp;머리·양손 25관절·물체 자세를 30 Hz로 채집한다.<br>
-      <b>판독</b> &nbsp;수행 직후 행동 구간에 라벨을 부여하고 판정한다.
+    <!-- ==== map select: the first thing, before any asset is fetched ==== -->
+    <div class="boot-maps" id="boot-maps">
+      <h1>수집 맵 선택<br><span>SELECT SITE</span></h1>
+      <p class="boot-sub">어디에서 데이터를 모을지 고르십시오. 맵마다 과업 8종, 분류 체계, 데이터셋 카드의 맥락이 다릅니다.</p>
+      <div class="bm-grid">
+        <button class="map-card" type="button" data-site="pangyo">
+          <i class="mc-art mc-pangyo" aria-hidden="true"></i>
+          <span class="mc-kicker">INDOOR · PANGYO 1F</span>
+          <b>판교 데이터 수집 FAB</b>
+          <small>캡처 오피스 8개 베이 · 벤치 조작 중심 · 광학 MoCap 룸에 해당</small>
+          <span class="mc-tags"><em>M001</em><em>M002</em><em>M003</em><em>정비·통신·검수</em></span>
+        </button>
+        <button class="map-card" type="button" data-site="yangpyeong">
+          <i class="mc-art mc-yp" aria-hidden="true"></i>
+          <span class="mc-kicker">FIELD · DIGITAL TWIN 193 m</span>
+          <b>양평 훈련장 야전 수집소</b>
+          <small>측량 지형 위 8개 스테이션 · 기동·고하중·전신 · 기상 반영 · 야전 IMU 수집에 해당</small>
+          <span class="mc-weather" id="mc-weather">오늘 기상 · —</span>
+          <span class="mc-tags"><em>L001–L003</em><em>M001–M003</em><em>W001–W002</em><em>퀘스트 공고</em></span>
+        </button>
+      </div>
+      <div class="bm-foot">
+        <span>주소에 <code>?site=pangyo</code> 또는 <code>?site=yangpyeong</code>을 붙이면 이 화면을 건너뜁니다</span>
+        <a href="?site=none">절차적 격납고 (에셋 없음)</a>
+      </div>
+    </div>
+
+    <div id="boot-main">
+    <h1 id="boot-h1">판교 데이터 수집<br><span>FAB</span></h1>
+    <p class="boot-sub" id="boot-sub">판교 오피스 캡처 공간에 세운 로봇 학습 데이터 팹 · 8개 임무 베이<br>당신의 손동작이 로봇 학습 데이터가 됩니다</p>
+    <div class="boot-site">
+      <span class="bs-k">FACILITY</span><span id="bs-facility">판교 데이터 수집 FAB</span>
+      <span class="bs-k">SITE</span><span id="bs-site">경기 성남시 판교 · 캡처 오피스 1F</span>
+      <span class="bs-k">LINE</span><span id="bs-line">BAY 01 – 08 · 70 m 동선</span>
+      <span class="bs-k">MAP</span><span id="bs-map"><button type="button" id="boot-remap" class="bs-btn">다른 맵 선택</button></span>
+    </div>
+
+    <div class="boot-brief" id="boot-brief">
+      <div class="bb-row"><b>임무</b><span>팹 8개 베이에서 지정된 작업을 수행한다.</span></div>
+      <div class="bb-row"><b>기록</b><span>머리·양손 25관절·물체 자세를 30 Hz로 채집한다.</span></div>
+      <div class="bb-row"><b>판독</b><span>수행 직후 행동 구간에 라벨을 부여하고 판정한다.</span></div>
     </div>
 
     <div class="boot-modes">
       <button id="btn-desktop" class="mode-btn primary">
-        <b>데스크톱으로 체험</b>
-        <small>마우스 + 키보드 · 헤드셋 불필요</small>
+        <svg class="mb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span class="mb-body"><b>데스크톱으로 체험</b>
+        <small>마우스 + 키보드 · 헤드셋 불필요</small></span>
       </button>
       <button id="btn-vr" class="mode-btn" disabled>
-        <b>VR로 입장</b>
-        <small id="vr-status">WebXR 확인 중…</small>
+        <svg class="mb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a2 2 0 0 1 2-2h2.5a2 2 0 0 1 1.9 1.4l.4 1.2a1.4 1.4 0 0 0 2.4 0l.4-1.2A2 2 0 0 1 15.5 10H18a2 2 0 0 1 2 2v3a3 3 0 0 1-3 3h-.5a2 2 0 0 1-1.9-1.35l-.2-.6a1 1 0 0 0-1.9 0l-.2.6A2 2 0 0 1 10.5 18H10a3 3 0 0 1-3-3z"/></svg>
+        <span class="mb-body"><b>VR로 입장</b>
+        <small id="vr-status">WebXR 확인 중…</small></span>
       </button>
       <button id="btn-spectate" class="mode-btn wide">
-        <b>VR 관전 (모니터)</b>
-        <small id="spectate-status">헤드셋 사용자의 시점을 이 화면에서 · 손 없음</small>
+        <svg class="mb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span class="mb-body"><b>VR 관전 (모니터)</b>
+        <small id="spectate-status">헤드셋 사용자의 시점을 이 화면에서 · 손 없음</small></span>
       </button>
     </div>
 
@@ -121,6 +155,8 @@
       <span><kbd>L</kbd> 액션 라벨링</span>
       <span><kbd>B</kbd> 데이터셋</span>
       <span><kbd>N</kbd> 카메라 스트림</span>
+      <span><kbd>O</kbd> 소요 공고 (퀘스트)</span>
+      <span><kbd>F</kbd> 데이터셋 카드</span>
       <span><kbd>H</kbd> 창 모아보기</span>
       <span><kbd>[</kbd><kbd>]</kbd> 시점 높이</span>
       <span><kbd>Esc</kbd> 마우스 해제</span>
@@ -128,8 +164,9 @@
 
     <div class="boot-handling">
       <span>// 훈련 시뮬레이션 · UNCLASSIFIED //</span>
-      <span>PANGYO FAB · PG-FAB / AR-07 · LEROBOT 30 HZ</span>
+      <span id="boot-handling-plate">PANGYO FAB · PG-FAB / AR-07 · LEROBOT 30 HZ</span>
     </div>
+    </div><!-- /boot-main -->
   </div>
 </div>
 
@@ -168,7 +205,7 @@
     <small>헤드셋이 방에 들어오면 자동으로 그 시점을 따라갑니다 · 20초 이상 조용하면 베이를 순회합니다</small>
   </div>
   <!-- bottom-left: facility plate, so a screenshot says where it was taken -->
-  <div id="site-tag"><i></i><b>판교 데이터 수집 FAB</b><span>PANGYO DATA COLLECTION FAB · PG-FAB</span></div>
+  <div id="site-tag"><i></i><b id="site-tag-name">판교 데이터 수집 FAB</b><span id="site-tag-en">PANGYO DATA COLLECTION FAB · PG-FAB</span><em id="site-tag-field" class="hidden"></em></div>
 
   <!-- top-left: current task -->
   <div id="task-panel" class="panel hidden" role="region" aria-label="현재 임무">
@@ -207,7 +244,8 @@
 
   <!-- mission list (Tab) -->
   <div id="mission-list" class="hidden">
-    <h2>임무 목록 <small>PANGYO FAB · MISSION BOARD</small></h2>
+    <h2>임무 목록 <small id="ml-board">PANGYO FAB · MISSION BOARD</small></h2>
+    <div class="ml-quests hidden" id="ml-quests"></div>
     <div class="ml-grid"></div>
     <div class="ml-peers hidden" id="ml-peers"></div>
     <div class="ml-foot">

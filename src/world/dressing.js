@@ -76,6 +76,55 @@ const BY_BAY = {
   ],
 };
 
+/**
+ * What is unloaded next to a field station: crates, jerrycans, sandbags --
+ * the same photographed library, but nothing that belongs indoors. Same
+ * bay-local frame as above; the tarp is 3.6 m square.
+ */
+const FIELD_BY_BAY = {
+  1: [
+    { id: 'jerrycan', at: [1.35, -1.35, 0.4], fit: [0.5, 0.55, 0.5] },
+    { id: 'woodCrate', at: [-1.3, -1.35, 0.3], fit: [1.1, 0.5, 0.55] },
+  ],
+  2: [
+    { id: 'medCase', at: [-1.35, -1.3, 0.2], fit: [0.6, 0.4, 0.5] },
+    { id: 'crutches', at: [1.35, -1.3, -0.3], fit: [0.5, 1.4, 0.5] },
+    { id: 'plasticTub', at: [1.2, -1.4, 0.6], fit: [0.6, 0.45, 0.6] },
+  ],
+  3: [
+    { id: 'ammoBox', at: [1.35, -1.35, 0.2], fit: [0.5, 0.35, 0.4] },
+    { id: 'cardboardBox', at: [-1.3, -1.3, 0.1], fit: [0.6, 0.5, 0.6] },
+    { id: 'sandbag', at: [-1.25, -0.6, 0.4], fit: [0.7, 0.3, 0.5] },
+  ],
+  4: [
+    { id: 'sandbag', at: [1.4, -1.3, 0.2], fit: [0.7, 0.3, 0.5] },
+    { id: 'sandbag', at: [1.35, -1.3, -0.4], fit: [0.7, 0.3, 0.5], on: 0 },
+    { id: 'boots', at: [-1.3, -1.3, 0.5], fit: [0.4, 0.4, 0.4] },
+  ],
+  5: [
+    { id: 'crate', at: [-1.35, -1.35, 0.2], fit: [0.7, 0.5, 0.5] },
+    { id: 'crate', at: [-1.35, -1.35, -0.1], fit: [0.62, 0.44, 0.44], on: 0 },
+    { id: 'propaneTank', at: [1.35, -1.4, 0.0], fit: [0.4, 0.6, 0.4] },
+    { id: 'gloves', at: [1.2, -1.0, 0.5], fit: [0.3, 0.1, 0.3] },
+  ],
+  6: [
+    { id: 'jerrycanPlastic', at: [-1.35, -1.3, 0.3], fit: [0.4, 0.4, 0.4] },
+    { id: 'tyre', at: [1.35, -1.3, 0.3], fit: [0.7, 0.7, 0.7] },
+    { id: 'handTruck', at: [1.4, -0.5, 1.4], fit: [0.7, 1.4, 0.7] },
+  ],
+  7: [
+    { id: 'woodCrate', at: [1.35, -1.4, -0.2], fit: [1.1, 0.5, 0.55] },
+    { id: 'clipboard', at: [1.3, -1.35, 0.8], fit: [0.3, 0.05, 0.4], on: 0 },
+    { id: 'toolbox', at: [-1.35, -1.3, 0.3], fit: [0.5, 0.3, 0.3] },
+  ],
+  8: [
+    { id: 'ammoBox', at: [-1.35, -1.35, 0.2], fit: [0.5, 0.35, 0.4] },
+    { id: 'ammoBox', at: [-1.35, -1.35, -0.2], fit: [0.5, 0.35, 0.4], on: 0 },
+    { id: 'sandbag', at: [1.35, -1.3, 0.3], fit: [0.7, 0.3, 0.5] },
+    { id: 'gear_gasmask', at: [1.2, -0.8, 0.5], fit: [0.3, 0.32, 0.3] },
+  ],
+};
+
 /** One caged lamp over every bench; the office ceiling is 2.6 m, the hangar 6. */
 const OVERHEAD = { id: 'cagedLight', at: [0, 0.25, 0], fit: [0.5, 0.8, 0.5] };
 
@@ -84,11 +133,13 @@ const _s = new THREE.Vector3();
 
 /**
  * @param {import('./Factory.js').Station} station
+ * @param {'office'|'field'} [style]
  * @returns {number} models placed
  */
-export function dressStation(station) {
+export function dressStation(station, style = 'office') {
   const g = station.group;
-  const list = BY_BAY[station.index] || [];
+  const field = style === 'field';
+  const list = (field ? FIELD_BY_BAY : BY_BAY)[station.index] || [];
   const placed = [];
   let n = 0;
 
@@ -109,7 +160,8 @@ export function dressStation(station) {
     n++;
   }
 
-  const lamp = authored(OVERHEAD.id, ...OVERHEAD.fit);
+  // No ceiling to hang a lamp from in a field.
+  const lamp = field ? null : authored(OVERHEAD.id, ...OVERHEAD.fit);
   if (lamp) {
     _b.setFromObject(lamp);
     _b.getSize(_s);
