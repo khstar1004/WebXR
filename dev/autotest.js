@@ -169,7 +169,15 @@ function harness() {
     const g = H.held;
     for (let i = 0; i < tries; i++) {
       const slot = z.slotPose(z.contents.length);
-      walkTo(slot.pos);
+      // A target near the ground is out of a 1.5 m reach from the usual
+      // 0.75 m standoff (1.62 m eye: hypot(0.75, 1.62) = 1.79 m), so the hand
+      // stops ~0.29 m short -- outside a zone shrunk by the seeded thick-gloves
+      // augmentation (0.32 x 1.25 x 0.72 = 0.288 m), which is how f07 flaked
+      // on some seeds. Step in as far as the height drop requires; targets at
+      // bench height keep the standoff the shelf-shadowed ones need.
+      const drop = camPos().y - slot.pos.y;
+      const standoff = drop > 1.2 ? Math.max(0.3, Math.sqrt(Math.max(0, 1.45 ** 2 - drop ** 2))) : 0.75;
+      walkTo(slot.pos, standoff);
       aim(slot.pos);
       setReach(slot.pos);
       if (z.alignTol !== null) alignHeld(slot);

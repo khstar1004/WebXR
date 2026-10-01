@@ -129,6 +129,25 @@ export async function run() {
     check('the frame record carries the proximity reading', Array.isArray(px) && px.length === 4, JSON.stringify(px));
   }
 
+  // The carry onto a ground-level zone under the thick-gloves augmentation:
+  // the hand used to stop ~0.29 m short of a 0.288 m zone, failing ~1 run in
+  // 3 on the seeds where it was drawn (7/20 measured). Four forced runs.
+  {
+    let fails = 0;
+    for (let k = 0; k < 4; k++) {
+      const r = await runAll({
+        beforeStart: ({ id }) => {
+          if (id !== 'f07_mine') throw new Error('skip');
+        },
+        onStarted: ({ id, harness: hh }) => {
+          if (id === 'f07_mine') hh.T._setSnapAssist(0.72);
+        },
+      });
+      if (!r.results.find((x) => x.id === 'f07_mine').ok) fails++;
+    }
+    check('f07 seats its flags even under the thick-gloves zone shrink', fails === 0, `${fails}/4 failed`);
+  }
+
   /* ---- 2. the ground under the feet -------------------------------------- */
   h.goTo({ x: sx, z: sz });
   check('the rig stands on the ground at the spawn', near(E.rig.position.y, T.groundY(sx, sz), 0.01), `${E.rig.position.y.toFixed(2)} vs ${T.groundY(sx, sz).toFixed(2)}`);
