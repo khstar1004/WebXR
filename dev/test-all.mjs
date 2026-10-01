@@ -28,6 +28,8 @@ const SUITES = [
         ['field', [node, 'dev/page-smoke.mjs', 'dev/field-smoke.js'], { SMOKE_QUERY: 'site=yangpyeong&real=0&veg=0', SMOKE_BUDGET_MS: '500000' }],
         // Synthetic RGB/depth/labels, with the trees (instance ids need them).
         ['synth', [node, 'dev/page-smoke.mjs', 'dev/synth-smoke.js'], { SMOKE_QUERY: 'site=yangpyeong&real=0&veg=1', SMOKE_BUDGET_MS: '400000' }],
+        // The bulk generator end to end, one condition and one view.
+        ['batch', [node, 'dev/batch-smoke.mjs']],
       ]),
 ];
 

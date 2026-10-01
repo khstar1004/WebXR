@@ -827,6 +827,13 @@ Semantic·Instance Label)" 항목입니다. 라벨은 픽셀 추정이 아니라
 - **라벨·심도의 잎 모양 = 화면의 잎 모양**: 라벨/심도 패스가 원래 재질의 알파 컷아웃(잎 카드의 빈 부분)과
   계절 잎 솎기를 그대로 따릅니다. 이전에는 잎 카드 사각형 전체를 수목으로 칠해 수관 픽셀이 약 2.7배
   과다(같은 시점 4,448 → 1,670 px)였고 겨울 나목에도 잎이 라벨에 남았습니다.
+- **대량 생성** (`npm run synth:batch -- --presets clear,rain,snow,fog,night --dates 2026-01-15,2026-07-15
+  --times 07:30,12:00,22:00 --views 4 --rigs eye,quadruped,uav --size 320x200 --seed 7 --out dataset-synthetic`):
+  헤드리스로 조건(기상 × 날짜 × 시각)마다 8개 베이(작업대 방향) + 시드 고정 무작위 보행 지점 `--views`개를
+  돌며 리그별 샘플을 찍어 `samples/<조건>/<지점>_<리그>_{rgb.png, depth_cm.npy, depth_noisy_cm.npy,
+  thermal_ck.npy, class.npy, instance.npy}`와 `meta/samples.jsonl · classes.json · info.json`(계획, 조건별 수,
+  클래스 픽셀 합계)으로 씁니다. 같은 계획·시드면 같은 지점입니다. `--max-views N`은 앞에서부터 N개(베이 우선).
+  `npm run test:batch`가 최소 계획으로 전 과정을 확인합니다.
 - **LeRobot 변환**: `node tools/to-lerobot.mjs session.jsonl out --synthetic yp-synthetic-*.jsonl` —
   필드 세션이면 프레임 표에 `observation.terrain`(고도·경사·노면) · `observation.field`(기동성 4종 ·
   중계소 · GNSS 측위·HDOP·위성 수) · `observation.env`(시정·강수·…·태양 고도·조도·착엽률·기온) 열이

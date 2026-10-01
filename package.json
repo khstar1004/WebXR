@@ -31,6 +31,8 @@
     "test:field": "node dev/field-smoke.mjs",
     "test:synth": "node dev/synth-smoke.mjs",
     "test:lerobot": "node dev/lerobot-smoke.mjs",
+    "synth:batch": "node tools/synth-batch.mjs",
+    "test:batch": "node dev/batch-smoke.mjs",
     "bake:terrain": "node tools/bake-terrain.mjs",
     "test": "node dev/test-all.mjs",
     "test:data": "node dev/data-smoke.mjs"

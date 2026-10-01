@@ -68,6 +68,7 @@
 
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { npy } from './npy.mjs';
 
 const argv = process.argv.slice(2);
 const synthAt = argv.indexOf('--synthetic');
@@ -414,19 +415,6 @@ const info = {
 };
 
 /* ---- 5. synthetic perception, if given -------------------------------- */
-
-/** A numpy .npy (v1.0) for a C-order array. */
-function npy(typed, shape, descr) {
-  let head = `{'descr': '${descr}', 'fortran_order': False, 'shape': (${shape.join(', ')}${shape.length === 1 ? ',' : ''}), }`;
-  const total = 10 + head.length + 1;
-  head += ' '.repeat((64 - (total % 64)) % 64) + '\n';
-  const pre = Buffer.alloc(10);
-  pre.write('\x93NUMPY', 0, 'latin1');
-  pre[6] = 1;
-  pre[7] = 0;
-  pre.writeUInt16LE(head.length, 8);
-  return Buffer.concat([pre, Buffer.from(head, 'latin1'), Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength)]);
-}
 
 let synthRows = [];
 let synthClasses = null;
