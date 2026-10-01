@@ -276,6 +276,8 @@ export class SyntheticCapture {
     this.last = null;
     /** Automatic capture while an episode records: seconds between samples, 0 = off. */
     this.every = 0;
+    /** Vegetation in a sample: 'lod' as the view draws it, or 'full' (every tree detailed, none culled). */
+    this.detail = 'lod';
     this.rig = 'eye';
     this.size = [320, 200];
     this.buffer = [];
@@ -351,7 +353,7 @@ export class SyntheticCapture {
    * Capture one synthetic frame from `camera` (default: the operator's eye).
    * @returns {object} the sample: meta plus base64 payloads
    */
-  capture({ width = 640, height = 400, camera = null, rig = 'eye' } = {}) {
+  capture({ width = 640, height = 400, camera = null, rig = 'eye', detail = this.detail } = {}) {
     const E = this.engine;
     const r = E.renderer;
     const scene = E.scene;
@@ -366,7 +368,10 @@ export class SyntheticCapture {
     cam.updateProjectionMatrix();
     // The wood as seen from this camera, not from wherever the last LOD tick
     // put the head: after a jump the instances could still be 150 m behind.
-    const regrown = this.terrain?.refreshVegetation?.(cam.position);
+    // `detail: 'full'` draws every tree with its detailed model and none culled
+    // for this frame only (the batch uses it; a headset keeps its budget).
+    const full = detail === 'full';
+    const regrown = this.terrain?.refreshVegetation?.(cam.position, { full });
 
     const xrWas = r.xr.enabled;
     r.xr.enabled = false;
@@ -477,6 +482,8 @@ export class SyntheticCapture {
     r.setRenderTarget(prevTarget);
     r.shadowMap.autoUpdate = shadowsWere;
     r.xr.enabled = xrWas;
+    // Back to the frame budget around the operator.
+    if (full) this.terrain.refreshVegetation(E.camera.getWorldPosition(new THREE.Vector3()));
     hdrRT.dispose();
     rgbRT.dispose();
     rawRT.dispose();
@@ -539,6 +546,7 @@ export class SyntheticCapture {
       frame: 'mapled',
       width,
       height,
+      vegetation_detail: full ? 'full' : 'lod',
       camera: {
         model: 'pinhole',
         convention: 'OpenGL (-Z forward, +Y up, +X right); pose is camera-to-world',

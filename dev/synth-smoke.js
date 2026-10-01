@@ -224,6 +224,21 @@ export async function run() {
   check('a sample carries an LWIR channel with the sky colder than the ground', !!n0.thermal_ck_u16_b64 && !!n0.thermal_preview_png && thC.length === 160 * 100 && th.mean_c_by_class.void < th.mean_c_by_class.terrain, JSON.stringify(th.mean_c_by_class));
   const near = [...S.last.depth].filter((v) => v && v < 1000).length;
   check('the noisy depth keeps only what a stereo sensor returns', n0.meta.depth_noisy.valid_px > 0 && n0.meta.depth_noisy.valid_px <= near && !!n0.depth_noisy_cm_u16_b64, `${n0.meta.depth_noisy.valid_px} of ${near} in-range px`);
+  {
+    const maps = new Set();
+    let leaves = 0;
+    A.engine.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [o.material].flat()) {
+        if (!m?.userData?.leaf || !m.map?.image) continue;
+        leaves++;
+        maps.add(m.map);
+      }
+    });
+    const kept = [...maps].filter((t) => t.userData.coverageMips && t.mipmaps?.length > 1 && !t.generateMipmaps);
+    check('leaf textures carry mip levels that keep their leaves at a distance', maps.size > 0 && kept.length === maps.size, `${kept.length}/${maps.size} textures on ${leaves} leaf materials`);
+  }
+
   // A long jump, then two captures in a row: the first must already draw the
   // wood around the new spot (it once had it in the labels and not the RGB).
   {

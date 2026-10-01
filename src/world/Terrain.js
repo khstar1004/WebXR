@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Heightfield, WalkMask } from './Heightfield.js';
+import { preserveAlphaCoverage } from './AlphaMips.js';
 import { FieldAnalysis, PLATFORMS, LINK_KO } from './FieldAnalysis.js';
 import { DRILL_JAMMERS, EW_LEVELS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
 import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt, precipitationAt } from './Sun.js';
@@ -1659,12 +1660,17 @@ export class TerrainSite {
    * teleport -- would otherwise render the instances chosen for where the
    * head was, which past the far cull is nothing at all.
    */
-  refreshVegetation(at) {
+  refreshVegetation(at, { full = false } = {}) {
     this._lodT = 0;
     this._lodForce = false;
-    const R = this._quality === 0 ? 30 : this._quality === 1 ? 22 : 14;
+    // `full`: every instance with its detailed model and nothing culled -- for
+    // a synthetic frame, whose labels should be the wood as it stands rather
+    // than as a frame budget draws it. Far too heavy to leave on in a headset;
+    // the next LOD tick puts the budget back.
+    const R = full ? Infinity : this._quality === 0 ? 30 : this._quality === 1 ? 22 : 14;
+    const farR = full ? Infinity : undefined;
     let changed = false;
-    for (const inst of this._instancers) changed = inst.refresh(at, R) || changed;
+    for (const inst of this._instancers) changed = inst.refresh(at, R, farR) || changed;
     return changed;
   }
 
@@ -1723,6 +1729,8 @@ function prepareModel(scene, wind = null) {
       if (leaf) {
         mat.side = THREE.DoubleSide;
         mat.alphaTest = Math.max(mat.alphaTest, 0.45);
+        // Mip levels that keep the leaves past the cut at a distance (AlphaMips.js).
+        if (mat.map && mat.map.image) preserveAlphaCoverage(mat.map, mat.alphaTest);
         mat.transparent = false;
         mat.depthWrite = true;
       }

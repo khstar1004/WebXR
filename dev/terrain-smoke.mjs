@@ -635,6 +635,43 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('a flickering pass is one danger and one clearing', seq.filter((e) => e.name === 'DANGER').length === 1 && seq.filter((e) => e.kind === 'CLEARED').length === 1, seq.map((e) => e.kind === 'CLEARED' ? 'CLEARED' : e.name).join(','));
 }
 
+/* ---- leaf mip levels that keep their leaves -------------------------------- */
+{
+  const { coverageMips, levelCoverage } = await import('../src/world/AlphaMips.js');
+  // A leaf card: soft-edged blobs on transparency, cut at 0.45.
+  const w = 256;
+  const d = new Uint8ClampedArray(w * w * 4);
+  let seed = 11;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+  const blobs = Array.from({ length: 30 }, () => [rnd() * w, rnd() * w, 4 + rnd() * 10]);
+  for (let y = 0; y < w; y++) {
+    for (let x = 0; x < w; x++) {
+      let a = 0;
+      for (const [bx, by, r] of blobs) a = Math.max(a, 1 - Math.hypot(x - bx, y - by) / r);
+      d[(y * w + x) * 4 + 1] = 120;
+      d[(y * w + x) * 4 + 3] = Math.max(0, Math.min(255, a * 400));
+    }
+  }
+  const levels = coverageMips(d, w, w, 0.45);
+  const cov = levelCoverage(levels, 0.45);
+  // Box-filtered levels for comparison: what the GPU's own mip chain does.
+  let a = Float32Array.from({ length: w * w }, (_, i) => d[i * 4 + 3]);
+  let n = w;
+  const naive = [cov[0]];
+  while (n > 1) {
+    const m = n >> 1;
+    const b = new Float32Array(m * m);
+    for (let y = 0; y < m; y++) for (let x = 0; x < m; x++) b[y * m + x] = (a[2 * y * n + 2 * x] + a[2 * y * n + 2 * x + 1] + a[(2 * y + 1) * n + 2 * x] + a[(2 * y + 1) * n + 2 * x + 1]) / 4;
+    a = b;
+    n = m;
+    naive.push(b.filter((v) => v > 0.45 * 255).length / b.length);
+  }
+  const big = cov.slice(0, 6); // levels of 8 px and more
+  check('leaf mip levels keep the share of texels past the cut', big.every((c) => Math.abs(c - cov[0]) < 0.02), big.map((c) => (c * 100).toFixed(1)).join(' / ') + ' %');
+  check('...where the plain box-filtered chain loses the leaves', naive.at(5) < cov[0] * 0.7, `level 5: ${(naive.at(5) * 100).toFixed(1)} % vs ${(cov.at(5) * 100).toFixed(1)} %`);
+  check('a full chain, down to 1x1', levels.length === 9 && levels.at(-1).width === 1);
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

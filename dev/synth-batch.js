@@ -32,6 +32,8 @@ export async function run() {
   });
   const rigs = plan.rigs || ['eye'];
   const [W, H] = plan.size || [320, 200];
+  // The vegetation detail the plan asks for: 'lod' as the view draws it, or 'full'.
+  S.detail = plan.detail || 'lod';
   document.getElementById('btn-desktop')?.click();
   await sleep(300);
 
