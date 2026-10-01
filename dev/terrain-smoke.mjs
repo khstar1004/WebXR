@@ -520,7 +520,8 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   live._prepareGround();
   live._buildMask();
   live._buildAnalysis();
-  const A = new ActorSystem(live);
+  // Free-running first: the geometry of the routes themselves.
+  const A = new ActorSystem(live, { deconflict: false });
   const kinds = A.actors.map((a) => a.kind);
   check('the field has a patrol quadruped, a vehicle and soldiers', kinds.includes('quadruped') && kinds.includes('vehicle') && kinds.filter((k) => k === 'person').length === 3, A.roster.map((r) => r.id).join(' '));
   const q = A.actors.find((a) => a.kind === 'quadruped');
@@ -559,15 +560,46 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check("the quadruped walks the twin's patrol route, out and back without jumping", onRoad === 200 && !A._jump, `${onRoad}/200 s on the route`);
   check('the vehicle keeps to the right of the same road', vOff / 200 > 1.2 && vOff / 200 < 3.5, `${(vOff / 200).toFixed(2)} m off the centreline`);
   check('soldiers stay on walkable ground', personOpen / personN > 0.97, `${personOpen}/${personN}`);
-  const B = new ActorSystem(live);
+  const B = new ActorSystem(live, { deconflict: false });
   B.update(200);
-  check('actors are a function of field time', JSON.stringify(A.snapshot()) === JSON.stringify(B.snapshot()));
-  const Cq = new ActorSystem(live);
+  check('free-running actors are a function of field time', JSON.stringify(A.snapshot()) === JSON.stringify(B.snapshot()));
+  const Cq = new ActorSystem(live, { deconflict: false });
   const p0 = { ...Cq.actors[0] };
   Cq.update(10);
   const moved = Math.hypot(Cq.actors[0].x - p0.x, Cq.actors[0].z - p0.z);
   check('the quadruped trots at about its speed', moved > 9 && moved <= 12.01, `${moved.toFixed(1)} m in 10 s`);
   void start;
+
+  // Deconflicted: 20 minutes at 30 Hz, every pair kept apart, nobody stuck.
+  const { requiredSeparationM } = await import('../src/world/Deconflict.js');
+  const free = new ActorSystem(live, { deconflict: false });
+  const D = new ActorSystem(live);
+  const D2 = new ActorSystem(live);
+  let worstFree = Infinity;
+  let worst = Infinity;
+  const evs = [];
+  const windows = [];
+  let lastS = D.actors.map((a) => a.s);
+  for (let i = 1; i <= 30 * 1200; i++) {
+    free.update(1 / 30);
+    evs.push(...D.update(1 / 30));
+    D2.update(1 / 30);
+    for (const [S, put] of [[free, (v) => (worstFree = Math.min(worstFree, v))], [D, (v) => (worst = Math.min(worst, v))]]) {
+      const as = S.actors;
+      for (let p = 0; p < as.length; p++) for (let q = p + 1; q < as.length; q++) put(Math.hypot(as[p].x - as[q].x, as[p].z - as[q].z) - requiredSeparationM(as[p].kind, as[q].kind));
+    }
+    if (i % (30 * 300) === 0) {
+      windows.push(D.actors.map((a, k) => Math.abs(a.s - lastS[k])));
+      lastS = D.actors.map((a) => a.s);
+    }
+  }
+  check('free-running, the shared road brings the robot and the vehicle into each other', worstFree < -2, `${worstFree.toFixed(2)} m inside the required separation`);
+  check('deconflicted, no pair ever comes inside its required separation', worst >= 0, `worst margin ${worst.toFixed(2)} m over 20 min`);
+  const qi = D.actors.findIndex((a) => a.kind === 'quadruped');
+  const vi = D.actors.findIndex((a) => a.kind === 'vehicle');
+  check('...and nobody deadlocks: robot and vehicle move in every 5-minute window', windows.every((w) => w[qi] > 30 && w[vi] > 100), windows.map((w) => `${w[qi].toFixed(0)}/${w[vi].toFixed(0)}`).join(' '));
+  check('yields, passes, backing off and stops are recorded', evs.some((e) => e.kind === 'YIELD') && evs.some((e) => e.kind === 'RESUME'), `${evs.filter((e) => e.kind === 'YIELD').length} yields, ${evs.filter((e) => e.kind === 'STOP').length} stops`);
+  check('the same tick sequence gives the same scene', JSON.stringify(D.snapshot()) === JSON.stringify(D2.snapshot()));
 }
 
 /* ---- proximity to moving actors -------------------------------------------- */

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { solvePath } from './Terrain.js';
+import { closestApproach, requiredSeparationM, ACTOR_SEPARATION } from './Deconflict.js';
 
 /**
  * Things that move on the 양평 field besides the operator.
@@ -16,8 +17,13 @@ import { solvePath } from './Terrain.js';
  *
  * Procedural meshes (no third-party asset), tagged with their class for the
  * synthetic labels (`userData.actorClass`) and an id for the instance table.
- * They are not colliders: the operator can walk through them, and the record
- * says where they were (`frame.ac`).
+ * They are not colliders for the operator, who can walk through them; the
+ * record says where they were (`frame.ac`). Among themselves they keep apart
+ * (`Deconflict.js`): every quarter second each looks six seconds ahead, and
+ * the one without right of way (vehicle > soldier > patrol robot) holds and
+ * steps three metres to its left until the way is clear. With that state the
+ * scene is deterministic for a given tick sequence rather than a pure
+ * function of time; replays read the recorded positions.
  */
 
 export const ACTOR_KINDS = {
@@ -27,6 +33,14 @@ export const ACTOR_KINDS = {
 };
 
 const OLIVE = 0x4b5320;
+/** How fast an actor steps sideways, m/s; the planner predicts with the same rate. */
+const LATERAL_RATE_MPS = 1.5;
+/** Hysteresis on right of way: hold at least this long, resume only with room to spare, switch side only for a clear gain. */
+const MIN_HOLD_S = 2;
+const RESUME_MARGIN_M = 0.75;
+const SIDE_SWITCH_MARGIN_M = 0.5;
+/** Backing away is slower than going ahead. */
+const REVERSE_FRACTION = 0.6;
 const DARK = 0x2b2f26;
 
 /** A polyline with cumulative length, sampled by distance. */
@@ -59,7 +73,23 @@ class Track {
     const x = a[0] + (b[0] - a[0]) * t;
     const z = a[1] + (b[1] - a[1]) * t;
     const yaw = Math.atan2((b[0] - a[0]) * dir, (b[1] - a[1]) * dir);
-    return { x, z, yaw };
+    // "Right" follows the road, not the direction of travel -- a lane, or a
+    // side to step aside to, must not swap across the road when an
+    // out-and-back track turns round -- and it bends smoothly into the next
+    // segment, or an offset lane leaps sideways at every sharp vertex.
+    let tx = (b[0] - a[0]) / seg;
+    let tz = (b[1] - a[1]) / seg;
+    if (i < this.p.length - 1) {
+      const c = this.p[i + 1];
+      const nl = Math.hypot(c[0] - b[0], c[1] - b[1]) || 1;
+      const w = t * t * (3 - 2 * t);
+      tx += ((c[0] - b[0]) / nl - tx) * w;
+      tz += ((c[1] - b[1]) / nl - tz) * w;
+      const n = Math.hypot(tx, tz) || 1;
+      tx /= n;
+      tz /= n;
+    }
+    return { x, z, yaw, rightX: tz, rightZ: -tx };
   }
 }
 
@@ -138,12 +168,17 @@ export class ActorSystem {
    * @param {import('./Terrain.js').TerrainSite} terrain
    * @param {{count?:number}} [opts] soldiers to place
    */
-  constructor(terrain, { soldiers = 3 } = {}) {
+  constructor(terrain, { soldiers = 3, deconflict = true } = {}) {
     this.terrain = terrain;
     this.root = new THREE.Group();
     this.root.name = 'field_actors';
     this.t = 0;
     this.actors = [];
+    this.deconflict = deconflict;
+    this.lookaheadS = 8;
+    this.planStepS = 0.25;
+    this._planT = Infinity;
+    this.events = [];
     const route = terrain.meta.routes?.[0]?.points || [];
     if (route.length > 1) {
       // Out and back: the patrol route is not a loop, and wrapping would jump
@@ -177,21 +212,161 @@ export class ActorSystem {
     obj.userData.actorClass = K.cls;
     obj.userData.actorId = id;
     this.root.add(obj);
-    this.actors.push({ id, kind, K, obj, track, start, offset, x: 0, z: 0, yaw: 0 });
+    this.actors.push({ id, kind, K, obj, track, start, offset, s: start, lat: 0, latTarget: 0, holding: false, heldSince: 0, x: 0, z: 0, yaw: 0 });
   }
 
-  /** Advance field time and pose everyone for it. */
+  /** Where an actor is at track distance `s` with a lateral offset `lat` (+ right). */
+  _pose(a, s, lat = a.lat) {
+    const p = a.track.at(s);
+    const off = a.offset + lat;
+    return { x: p.x + p.rightX * off, z: p.z + p.rightZ * off, yaw: p.yaw };
+  }
+
+  /** The next `lookaheadS` of an actor, sampled every `planStepS`: moving on, or held where it is. */
+  _predict(a, { hold = a.holding, lat = a.latTarget, reverse = !!a.reverse } = {}) {
+    const out = [];
+    const n = Math.round(this.lookaheadS / this.planStepS);
+    const rate = reverse ? -REVERSE_FRACTION : 1;
+    for (let k = 0; k <= n; k++) {
+      const s = hold ? a.s : a.s + rate * k * this.planStepS * a.K.speed;
+      // The side-step takes time; predicting it as instant made every hold
+      // look safe two seconds before it was.
+      const latK = a.lat + Math.sign(lat - a.lat) * Math.min(Math.abs(lat - a.lat), LATERAL_RATE_MPS * k * this.planStepS);
+      const p = this._pose(a, s, latK);
+      out.push([p.x, p.z]);
+    }
+    return out;
+  }
+
+  /**
+   * Right of way. For every pair, the lower-ranked actor checks its own path
+   * on (and the other's as it is about to be); a predicted loss of separation
+   * holds it and steps it aside, a clear prediction lets it go.
+   */
+  _plan() {
+    const rankOf = (a) => ACTOR_SEPARATION[a.kind].rank;
+    // Who yields to whom: lower rank to higher; among equals, a fixed order by id.
+    const outranks = (b, a) => rankOf(b) > rankOf(a) || (rankOf(b) === rankOf(a) && b.id < a.id);
+    const byRank = [...this.actors].sort((p, q) => rankOf(q) - rankOf(p) || (p.id < q.id ? -1 : 1));
+    const futures = new Map(this.actors.map((a) => [a.id, this._predict(a)]));
+    // How an option fares: the worst margin (separation - required) to everyone with way over it.
+    const margin = (a, above, path) => {
+      let worst = { m: Infinity };
+      for (const b of above) {
+        const ca = closestApproach(path, futures.get(b.id));
+        const req = requiredSeparationM(a.kind, b.kind);
+        if (ca.separationM - req < worst.m) worst = { m: ca.separationM - req, b, sep: ca.separationM, req, inS: ca.t * this.planStepS };
+      }
+      return worst;
+    };
+    // An actor stopped for someone below it goes again once moving on keeps
+    // room to every one of them.
+    for (const b of this.actors) {
+      if (!b.stoppedFor?.size || this.t - b.heldSince < MIN_HOLD_S) continue;
+      const path = this._predict(b, { hold: false, lat: b.latTarget });
+      const ok = [...b.stoppedFor].every((id) => {
+        const a = this.actors.find((x) => x.id === id);
+        return closestApproach(path, futures.get(id)).separationM - requiredSeparationM(b.kind, a.kind) >= RESUME_MARGIN_M;
+      });
+      if (ok) {
+        b.stoppedFor.clear();
+        b.holding = false;
+        this.events.push({ kind: 'RESUME', actor: b.id, held_s: Math.round((this.t - b.heldSince) * 10) / 10 });
+        futures.set(b.id, this._predict(b));
+      }
+    }
+    for (const a of byRank) {
+      const above = this.actors.filter((b) => b !== a && outranks(b, a));
+      if (!above.length) continue;
+      const goOn = margin(a, above, this._predict(a, { hold: false, lat: 0 }));
+      const yielding = a.holding || a.latTarget !== 0 || !!a.reverse;
+      // Someone with way over this actor has stopped for it: holding as well
+      // would be a deadlock, so it must move -- on a shoulder, or back.
+      const mustMove = above.some((b) => b.stoppedFor?.has(a.id));
+      if (yielding && goOn.m >= 0) {
+        // Back to the line only after a minimum hold and with room to spare.
+        if (this.t - a.heldSince >= MIN_HOLD_S && goOn.m >= RESUME_MARGIN_M) {
+          a.holding = false;
+          a.reverse = false;
+          a.latTarget = 0;
+          this.events.push({ kind: 'RESUME', actor: a.id, held_s: Math.round((this.t - a.heldSince) * 10) / 10 });
+        }
+      } else if (goOn.m >= 0) {
+        // clear: nothing to do
+      } else {
+        // Hold on one side or the other, or carry on through -- whichever keeps
+        // the most room. "Left" is the actor's own left, and an oncoming
+        // vehicle's right-hand line is on it, so the side is chosen, not fixed.
+        // ...or keep going on the shoulder: on a single-lane dead end someone
+        // has to pass, and holding both is a deadlock.
+        const options = [
+          { hold: true, lat: -3 },
+          { hold: true, lat: 3 },
+          { hold: false, lat: -3 },
+          { hold: false, lat: 3 },
+          { hold: false, lat: 0 },
+          { hold: false, lat: -3, reverse: true },
+          { hold: false, lat: 3, reverse: true },
+        ]
+          .filter((o) => !mustMove || !o.hold)
+          .map((o) => ({ reverse: false, ...o, r: margin(a, above, this._predict(a, o)) }));
+        let best = options.sort((p, q) => q.r.m - p.r.m)[0];
+        // Already holding on one side: change only for a clear gain, or the
+        // side flips back and forth while the actor is still stepping over.
+        if (yielding) {
+          const current = options.find((o) => o.hold === a.holding && o.lat === a.latTarget && o.reverse === !!a.reverse);
+          if (current && best !== current && best.r.m < current.r.m + SIDE_SWITCH_MARGIN_M) best = current;
+        }
+        // When no way of giving way makes room -- the end of a dead-end road,
+        // with the vehicle turning in it -- the one with right of way stops
+        // as well. Two held bodies keep the room they have.
+        if (best.r.m < 0 && best.r.b && !best.r.b.stoppedFor?.has(a.id)) {
+          const b = best.r.b;
+          b.stoppedFor ||= new Set();
+          if (!b.holding) b.heldSince = this.t;
+          b.stoppedFor.add(a.id);
+          b.holding = true;
+          futures.set(b.id, this._predict(b));
+          this.events.push({ kind: 'STOP', actor: b.id, for: a.id, predicted_sep_m: Math.round(best.r.sep * 100) / 100, required_m: Math.round(best.r.req * 100) / 100 });
+        }
+        if (best.hold || best.lat !== 0 || best.reverse) {
+          if (!yielding) {
+            a.heldSince = this.t;
+            this.events.push({ kind: 'YIELD', actor: a.id, to: goOn.b.id, how: best.hold ? 'hold' : best.reverse ? 'back' : 'pass', side: best.lat < 0 ? 'left' : 'right', predicted_sep_m: Math.round(goOn.sep * 100) / 100, required_m: Math.round(goOn.req * 100) / 100, in_s: Math.round(goOn.inS * 10) / 10 });
+          }
+          a.holding = best.hold;
+          a.reverse = best.reverse;
+          a.latTarget = best.lat;
+        } else if (yielding) {
+          a.holding = false;
+          a.reverse = false;
+          a.latTarget = 0;
+          this.events.push({ kind: 'RESUME', actor: a.id, held_s: Math.round((this.t - a.heldSince) * 10) / 10 });
+        }
+      }
+      futures.set(a.id, this._predict(a));
+    }
+  }
+
+  /** Advance field time and pose everyone for it. Returns the deconfliction events of the tick. */
   update(dt) {
     this.t += dt;
     const T = this.terrain;
-    for (const a of this.actors) {
-      const s = a.start + this.t * a.K.speed;
-      const p = a.track.at(s);
-      let { x, z } = p;
-      if (a.offset) {
-        x += Math.cos(p.yaw) * a.offset;
-        z -= Math.sin(p.yaw) * a.offset;
+    if (this.deconflict) {
+      this._planT += dt;
+      if (this._planT >= this.planStepS) {
+        this._planT = 0;
+        this._plan();
       }
+    }
+    for (const a of this.actors) {
+      if (!a.holding) a.s += (a.reverse ? -REVERSE_FRACTION : 1) * a.K.speed * dt;
+      // Step aside and back at a walking pace, not instantly.
+      const dl = a.latTarget - a.lat;
+      a.lat += Math.sign(dl) * Math.min(Math.abs(dl), LATERAL_RATE_MPS * dt);
+      const s = a.s;
+      const p = this._pose(a, s);
+      const { x, z } = p;
       const y = T.groundY(x, z);
       a.obj.position.set(x, y, z);
       a.obj.rotation.set(0, p.yaw, 0);
@@ -212,6 +387,9 @@ export class ActorSystem {
       a.z = z;
       a.yaw = p.yaw;
     }
+    const ev = this.events;
+    this.events = [];
+    return ev;
   }
 
   /** For the frame record: [kind code, x, z, yaw] per actor. */

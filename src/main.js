@@ -2776,7 +2776,8 @@ engine.add((dt, t) => {
   multicam.update(dt);
   if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) synthetic.update(dt, logger);
   updateContact(dt);
-  actors?.update(dt);
+  // Who gave way to whom among the actors goes into the episode stream.
+  if (actors) for (const ev of actors.update(dt)) logger.event('deconflict', ev);
   updateProximity(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
