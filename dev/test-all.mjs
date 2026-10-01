@@ -16,6 +16,7 @@ const SUITES = [
   ['data', [node, 'dev/data-smoke.mjs']],
   ['terrain', [node, 'dev/terrain-smoke.mjs']],
   ['lerobot', [node, 'dev/lerobot-smoke.mjs']],
+  ['twin', [node, 'dev/twin-smoke.mjs']],
   ['party', [node, 'dev/party-smoke.mjs']],
   ...(quick
     ? []

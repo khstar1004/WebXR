@@ -175,6 +175,17 @@ export async function run() {
     h.tick(60 * 12);
   }
 
+  // The console link's payload, from the live scene (no bridge needed).
+  {
+    const { TwinLink } = await import('/src/net/TwinLink.js');
+    const link = new TwinLink({ url: 'ws://127.0.0.1:1/none', terrain: T, engine: A.engine, actors: () => A.actors });
+    link.poses(0.1);
+    const robots = link.poses(0.1);
+    const ids = Object.keys(robots);
+    link.ws?.close?.();
+    check('the console link reports the operator and every actor in gateway ENU', ids.length === 6 && ids.includes('WEBXR-OP') && ids.includes('UTIL-V1') && Object.values(robots).every((p) => [p.x, p.y, p.z, p.yaw, p.v, p.w].every(Number.isFinite) && Math.abs(p.x) <= 1455 && Math.abs(p.y) <= 1455), ids.join(' '));
+  }
+
   /* ---- 2. the ground under the feet -------------------------------------- */
   h.goTo({ x: sx, z: sz });
   check('the rig stands on the ground at the spawn', near(E.rig.position.y, T.groundY(sx, sz), 0.01), `${E.rig.position.y.toFixed(2)} vs ${T.groundY(sx, sz).toFixed(2)}`);

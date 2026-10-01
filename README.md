@@ -792,6 +792,18 @@ TCAS 계산), 요구 이격 = 두 몸체 반경 + 0.8 m + 항법 오차 95 % 완
 `px: [단계, 가장 가까운 종류, 이격 cm, TTC×10]`, `proximity` 이벤트, HUD 경고, LeRobot 열 `proximity_level ·
 kind · clearance_m · ttc_s` — 위험 이상 구간은 학습에서 걸러내거나 벌점을 줄 수 있습니다.
 
+**관제 콘솔 실시간 연동** (전략 문서의 "관제 플랫폼 실시간 연동"): 운용 콘솔의 Simulation Gateway에 이 필드를
+**시뮬레이터 하나로** 붙입니다. `npm run twin:bridge`(`tools/twin-bridge.mjs`)를 띄우고 필드를
+`?twin=ws://localhost:8791/twin`으로 열면, 페이지가 10 Hz로 조작자 로봇(`WEBXR-OP`, `?twinOp=`로 콘솔 함대 id 지정)과
+움직이는 객체(`?twinIds=PATROL-Q1:QDOG-03,…`)를 게이트웨이 ENU 미터로 보내고, 브리지는 게이트웨이의 `mujoco`
+어댑터가 쓰는 줄 단위 JSON/TCP 프로토콜(`{"type":"state",…}`, 브리지가 서버)로 내보냅니다 — 콘솔 쪽은
+`SIM_GATEWAY_SIM=mujoco MUJOCO_BRIDGE_PORT=9092 npm run gateway`. 좌표는 트윈의 축척 모형 그대로
+(`analysisScaleFor` = AO 2 909.75 m / 블록 폭, 블록 중심 = 지도 중심, 남북은 깊이 기준)라 **속도도 ×15.1**로
+보입니다(필드 1.2 m/s → 콘솔 18 m/s). 1초 넘게 소식이 없는 로봇은 보내지 않아(게이트웨이는 자세 나이로 링크를
+판정) 끊긴 페이지가 "건강한 링크"로 보이지 않습니다. 콘솔이 보낸 `cmd`·`mode`는 기록·표시만 하고 따르지
+않습니다(로봇은 조작자가 몰고, 객체는 자체 통행 규칙). `npm run test:twin`이 트윈 저장소의 **실제 게이트웨이
+어댑터**와 `simPoseToScene`으로 해석·배치·명령 왕복·무소식 처리를 확인합니다.
+
 **시연 투어** (`?demo=1` 또는 콘솔 `AAF.demo.start()` / `stop()`, `ui/DemoTour.js`): 발표용으로 8개 장면을
 자동 순회합니다 — 가을 아침 숙영지 → UGV 기동성 레이어(사격장 사면) → 중계소 통신 커버리지 → 우천 진흙화 →
 1월 적설과 순찰 사족로봇 → 전자전 집중 방해와 통신 두절(최종 교신 지점 표지) → 지원 차량 근접 경고 → 1월

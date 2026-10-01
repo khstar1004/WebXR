@@ -69,6 +69,7 @@ import { ContactMonitor, CONTACT_KO, ACTION_KO } from './world/LostComms.js';
 import { ActorSystem, ACTOR_KINDS } from './world/Actors.js';
 import { ProximityMonitor, LEVEL_KO } from './world/Proximity.js';
 import { DemoTour } from './ui/DemoTour.js';
+import { TwinLink } from './net/TwinLink.js';
 import { AnnotationStore } from './data/Annotations.js';
 import { TUNING, LAYOUT } from './config.js';
 
@@ -956,6 +957,21 @@ const spatial = new SpatialUI(engine, hands, {
 // The camera rig must not film the console, or the feeds recurse.
 const multicam = new MultiCam(engine, hands, { hide: [spatial.root] });
 // On the field: RGB + metric depth + semantic/instance labels off the twin (Z).
+// The operations console's map, live (`?twin=ws://localhost:8791/twin`,
+// with `npm run twin:bridge` feeding the console's Simulation Gateway).
+const twinUrl = new URLSearchParams(location.search).get('twin');
+const twin = terrain?.analysis && twinUrl
+  ? new TwinLink({
+      url: twinUrl,
+      terrain,
+      engine,
+      actors: () => actors,
+      onConsole: (m) => {
+        logger.event('console_command', m);
+        hud.toast('관제 콘솔 명령 수신', 'info', `${String(m.type || '').toUpperCase()} · ${m.robot || ''} · RECORDED, NOT EXECUTED`);
+      },
+    })
+  : null;
 // The presentation tour (`?demo=1`, or AAF.demo.start()).
 const demo = terrain?.analysis
   ? new DemoTour({
@@ -2791,6 +2807,7 @@ engine.add((dt, t) => {
   if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) synthetic.update(dt, logger);
   updateContact(dt);
   demo?.update(dt);
+  twin?.update(dt);
   // Who gave way to whom among the actors goes into the episode stream.
   if (actors) for (const ev of actors.update(dt)) logger.event('deconflict', ev);
   updateProximity(dt);
@@ -3380,7 +3397,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, demo, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,
