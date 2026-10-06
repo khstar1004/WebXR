@@ -259,6 +259,8 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   const pace = routed.spec.legEta.map((t, i) => legLen[i] / t);
   check('every guide leg solves on time cost with an ETA', routed.spec.legs.every(Boolean) && pace.every((v) => v > 0.6 && v <= 1.8001), routed.spec.legEta.map((t, i) => `${legLen[i].toFixed(0)}m/${t}s`).join(' '));
   check('the costed legs stay on the walk mask', routed.spec.legs.every((l) => l.every(([x, z]) => routed.mask.walkable(x, z))));
+  const whPerS = routed.spec.legWh.map((w, i) => w / routed.spec.legEta[i]);
+  check('every guide leg carries what it costs the humanoid pack', routed.spec.legWh.every((w) => w > 0) && whPerS.every((r) => r > 0.2 && r < 0.4), routed.spec.legWh.map((w) => `${w} Wh`).join(' '));
   const vs = fa.viewshedMap(4, 1.7);
   check('the OP viewshed covers part of the field', vs.seenFrac > 0.02 && vs.seenFrac < 0.9, `${(vs.seenFrac * 100).toFixed(0)}% of the field seen`);
   const m0 = live.fieldAt(bx, bz);
@@ -700,6 +702,50 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('leaf mip levels keep the share of texels past the cut', big.every((c) => Math.abs(c - cov[0]) < 0.02), big.map((c) => (c * 100).toFixed(1)).join(' / ') + ' %');
   check('...where the plain box-filtered chain loses the leaves', naive.at(5) < cov[0] * 0.7, `level 5: ${(naive.at(5) * 100).toFixed(1)} % vs ${(cov.at(5) * 100).toFixed(1)} %`);
   check('a full chain, down to 1x1', levels.length === 9 && levels.at(-1).width === 1);
+}
+
+/* ---- energy: the twin's battery model on the same ground ------------- */
+{
+  const E = await import('../src/world/Energy.js');
+  check("the packs are the twin's, in Wh", E.packWh('HUMANOID') === 1500 && Math.round(E.packWh('TRACKED')) === 96000 && Math.abs(E.socFraction('UGV', E.packWh('UGV') * 3600) - 1) < 1e-9);
+  const idle = E.motionEnergy('HUMANOID', { speedMps: 0 }, 10);
+  check('standing still costs the hotel load and nothing else', idle.total === 2100 && idle.friction === 0 && idle.climb === 0);
+  const up = E.motionEnergy('UGV', { speedMps: 2, grade: 0.2 }, 1);
+  const down = E.motionEnergy('UGV', { speedMps: 2, grade: -0.2 }, 1);
+  const level = E.motionEnergy('UGV', { speedMps: 2, grade: 0 }, 1);
+  check('climbing is charged, descending is never a credit', up.climb > 0 && down.total === level.total, `up ${up.total.toFixed(0)} J, down ${down.total.toFixed(0)} J, level ${level.total.toFixed(0)} J`);
+  check('accelerating costs m.a.v on top (Open-RMF)', E.motionEnergy('UGV', { speedMps: 2, accelMps2: 1 }, 1).accel === 420);
+  const route = meta.routes[0].points;
+  const r = Object.fromEntries(['HUMANOID', 'QUADRUPED', 'UGV', 'TRACKED'].map((id) => [id, E.routeEnergy(field, route, id)]));
+  check("the twin's patrol road is feasible and costed for every platform", Object.values(r).every((x) => x.feasible && x.wh > 0 && x.distanceM > 150), Object.values(r).map((x) => `${x.platform} ${x.wh.toFixed(1)} Wh`).join(' '));
+  check('legs pay more per metre than wheels', r.HUMANOID.wh / r.HUMANOID.distanceM > r.UGV.wh / r.UGV.distanceM);
+  const back = E.routeEnergy(field, [...route].reverse(), 'UGV');
+  check('the climb is the rise each way, and they differ', Math.abs(back.climbM - r.UGV.climbM) > 0.5, `${r.UGV.climbM.toFixed(1)} m out, ${back.climbM.toFixed(1)} m back`);
+  const mud = E.routeEnergy(field, route, 'UGV', (x, z) => (field.surfaceAt(x, z) === 'road' ? 'road' : 'mud'));
+  check('mud costs a wheel energy as well as speed', mud.wh > r.UGV.wh * 1.2 && mud.seconds > r.UGV.seconds, `${r.UGV.wh.toFixed(1)} -> ${mud.wh.toFixed(1)} Wh`);
+  const legs = E.routeEnergy(field, route, 'HUMANOID', (x, z) => (field.surfaceAt(x, z) === 'road' ? 'road' : 'mud'));
+  check('...and legs no extra drag (nothing published to charge)', Math.abs(legs.terms.friction - r.HUMANOID.terms.friction) < 1e-6);
+
+  // The meter on the operator: sway is not walking, a teleport is the walk skipped.
+  const g = (x, z) => field.groundY(x, z);
+  const sway = new E.EnergyMeter();
+  const dt = 1 / 72;
+  let t = 0;
+  for (let i = 0; i < 30 / dt; i++, t += dt) sway.step(dt, 480 + 0.03 * Math.sin(t * 2.1), 10 + 0.02 * Math.sin(t * 1.3), g);
+  const s0 = sway.snapshot();
+  check('head sway at a workbench is standing, not walking', s0.distance_m === 0 && s0.terms_wh.friction === 0 && Math.abs(s0.wh - 210 * 30 / 3600) < 0.05, JSON.stringify(s0.terms_wh));
+  const walk = new E.EnergyMeter();
+  let x = 480;
+  for (let i = 0; i < 20 / dt; i++, t += dt) {
+    x += 1.2 * dt;
+    walk.step(dt, x + 0.02 * Math.sin(t * 12), 10, g);
+  }
+  const hop = new E.EnergyMeter();
+  hop.step(dt, 480, 10, g);
+  hop.step(dt, 480 + (x - 480), 10, g);
+  check('a walk is charged for distance and nearly the same as teleporting it', Math.abs(walk.distanceM - 24) < 1 && hop.terms.friction > walk.terms.friction * 0.9 && hop.terms.friction < walk.terms.friction * 1.1, `walk ${walk.wh.toFixed(2)} Wh over ${walk.distanceM.toFixed(1)} m, hop ${hop.wh.toFixed(2)} Wh`);
+  const c = walk.codes();
+  check('a frame carries Wh x100, state of charge x10, power and distance x10', c.length === 4 && c[3] === Math.round(walk.distanceM * 10) && c[0] === Math.round(walk.wh * 100) && c[1] < 1000 && c[1] > 990 && c[2] > 210, JSON.stringify(c));
 }
 
 const failed = results.filter((r) => !r).length;

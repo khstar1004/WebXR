@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Heightfield, WalkMask } from './Heightfield.js';
 import { preserveAlphaCoverage } from './AlphaMips.js';
 import { FieldAnalysis, PLATFORMS, LINK_KO } from './FieldAnalysis.js';
+import { routeEnergy } from './Energy.js';
 import { DRILL_JAMMERS, EW_LEVELS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
 import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt, precipitationAt } from './Sun.js';
 
@@ -1237,6 +1238,9 @@ export class TerrainSite {
     }
     s.legs = legs;
     s.legEta = eta;
+    // What each leg costs the humanoid's pack on dry ground, by the twin's
+    // energy model -- the same dry regime the leg was routed on.
+    s.legWh = legs.map((l) => (l ? Math.round(routeEnergy(this.field, l, 'HUMANOID').wh * 10) / 10 : null));
   }
 
   /**

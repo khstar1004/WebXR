@@ -54,6 +54,8 @@ export class ActionLogger {
     this.actorsAt = null;
     /** () -> [level, nearest kind, clearance cm, TTC x10] (`Proximity.js`). */
     this.proximityAt = null;
+    /** () => [Wh used x100, state of charge % x10, power W, distance m x10] (`world/Energy.js`). */
+    this.energyAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -359,6 +361,8 @@ export class ActionLogger {
     // Where everything else that moves was, so a frame's scene can be rebuilt.
     if (this.actorsAt) frame.ac = this.actorsAt();
     if (this.proximityAt) frame.px = this.proximityAt();
+    // What the robot's battery has paid for the ground covered so far.
+    if (this.energyAt) frame.en = this.energyAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }

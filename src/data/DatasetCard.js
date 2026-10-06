@@ -97,6 +97,7 @@ export function sensorContext({ engine, hands, logger }, requiredModules = []) {
       ...(logger?._armSpec ? ['Unitree G1 관절 목표 16-DoF (팔 7×2 + 그립 2) + 허리'] : []),
       ...(logger?.terrainAt ? ['지형 고도 · 경사 · 노면'] : []),
       ...(logger?.fieldAt ? ['기동성 등급 (휴머노이드·사족·UGV·궤도) · 발자국 통과성 지수 (경사·단차·거칠기) · 중계소 통신 품질 · GNSS 측위 (지형·수관 차폐, HDOP)'] : []),
+      ...(logger?.energyAt ? ['배터리 에너지 (휴머노이드 기준 Wh · 잔량 % · 소비 전력 W)'] : []),
       ...(logger?.environmentAt ? ['환경 스냅샷 · 시정 · 강수 · 분진 · 풍속 · 조도'] : []),
     ],
     required_modules: [...new Set(requiredModules)],
@@ -182,6 +183,37 @@ export function outcomeContext(episodes) {
  * @property {object|null} [clean] AutoClean summary for the episode
  */
 
+/**
+ * What the episode cost the operator's robot's battery, out of its own frames
+ * (`frame.en`, `world/Energy.js`): watt-hours, the state of charge it took,
+ * the ground covered and what a hundred metres of it cost. Not a mean draw
+ * over the frame clock: a teleport is charged as the walk it skipped, so the
+ * energy and the distance agree with each other and not with the clock.
+ * Null where the recording has no meter.
+ */
+export function energyContext(ep) {
+  const en = (ep.frames || []).filter((f) => Array.isArray(f.en));
+  if (en.length < 2) return null;
+  const a = en[0];
+  const b = en[en.length - 1];
+  const wh = (b.en[0] - a.en[0]) / 100;
+  const metres = ((b.en[3] ?? 0) - (a.en[3] ?? 0)) / 10;
+  return {
+    platform: 'HUMANOID',
+    wh: Math.round(wh * 100) / 100,
+    soc_used_pct: Math.round((a.en[1] - b.en[1])) / 10,
+    soc_end_pct: b.en[1] / 10,
+    distance_m: Math.round(metres * 10) / 10,
+    wh_per_100m: metres >= 5 ? Math.round((wh / metres) * 1000) / 10 : null,
+    peak_w: Math.max(...en.map((f) => f.en[2])),
+  };
+}
+
+/** One readable line for the energy row. */
+export function energyLine(e) {
+  return e ? `휴머노이드 ${e.wh} Wh · 배터리 −${e.soc_used_pct} %p (잔량 ${e.soc_end_pct} %) · 이동 ${e.distance_m} m${e.wh_per_100m != null ? ` (${e.wh_per_100m} Wh/100 m)` : ''} · 최대 ${e.peak_w} W` : null;
+}
+
 /** One episode's card. */
 export function buildEpisodeCard(ep, ctx) {
   const spec = ctx.specOf?.(ep.task) || null;
@@ -222,6 +254,7 @@ export function buildEpisodeCard(ep, ctx) {
       terrain,
       weather: recordedWeather ? { id: recordedWeather.id, ko: recordedWeather.ko || recordedWeather.id, en: recordedWeather.en || recordedWeather.id } : { id: 'indoor', ko: '실내', en: 'indoor' },
       environment,
+      energy: energyContext(ep),
       load_kg: spec?.load ?? 0,
       fatigue: fatigueContext(ctx.session, ctx.logger?.archive?.length || 0),
       augment: ep.augmentEn || 'baseline',
@@ -385,6 +418,7 @@ export function cardMarkdown(card) {
     row('지형', c.terrain.kind === 'terrain' ? `${c.terrain.site} · 고도 ${c.terrain.elevation_m} m · 경사 ${c.terrain.slope_deg}° · 노면 ${c.terrain.surface} · 프레임 ${c.terrain.frame} @ [${c.terrain.at}]` : `${c.terrain.site} · ${c.terrain.floor || c.terrain.surface}`),
     row('디지털 트윈', c.terrain.twin || '—'),
     ...(c.terrain.analysis ? [row('트윈 분석', analysisLine(c.terrain.analysis))] : []),
+    ...(c.energy ? [row('에너지', energyLine(c.energy))] : []),
     row('기상', `${c.weather.ko} (${c.weather.en})`),
     row('환경 커버리지', c.environment?.samples ? `최저 시정 ${c.environment.min_visibility_m ?? '—'} m · 저시정 ${c.environment.degraded_pct}% · 상황 ${c.environment.events.join(', ') || '없음'} · 변경 ${c.environment.changes}회` : '—'),
     ...(c.scenario ? [row('수집 시나리오', `${c.scenario.label || c.scenario.profileId} · ${c.scenario.id}`)] : []),
@@ -462,6 +496,7 @@ export function cardRows(card) {
     ['기본 정보', '시설', `${b.facility} · ${b.facility_code}`],
     ['맥락 정보', '지형', terrain],
     ...(c.terrain.analysis ? [['맥락 정보', '트윈 분석', analysisLine(c.terrain.analysis)]] : []),
+    ...(c.energy ? [['맥락 정보', '에너지', energyLine(c.energy)]] : []),
     ['맥락 정보', '기상', `${c.weather.ko} · ${c.weather.en}`],
     ['맥락 정보', '환경 범위', c.environment?.samples ? `최저 ${c.environment.min_visibility_m ?? '—'} m · 저시정 ${c.environment.degraded_pct}% · ${c.environment.events.join(', ') || '상황 없음'}` : '—'],
     ...(c.scenario ? [['맥락 정보', '시나리오', `${c.scenario.label || c.scenario.profileId} · ${c.scenario.id}`]] : []),
