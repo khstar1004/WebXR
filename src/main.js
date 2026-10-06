@@ -69,6 +69,7 @@ import { ContactMonitor, CONTACT_KO, ACTION_KO } from './world/LostComms.js';
 import { ActorSystem, ACTOR_KINDS } from './world/Actors.js';
 import { ProximityMonitor, LEVEL_KO } from './world/Proximity.js';
 import { EnergyMeter } from './world/Energy.js';
+import { LocalizationTracker, tractionDemand, SOURCE_KO } from './world/Localization.js';
 import { DemoTour } from './ui/DemoTour.js';
 import { TwinLink } from './net/TwinLink.js';
 import { AnnotationStore } from './data/Annotations.js';
@@ -828,10 +829,31 @@ if (terrain?.analysis) logger.fieldAt = (x, z) => terrain.fieldAt(x, z);
 // humanoid's pack by the twin's energy model (`world/Energy.js`).
 const energy = terrain?.analysis ? new EnergyMeter('HUMANOID') : null;
 if (energy) logger.energyAt = () => energy.codes();
+// ...and how well it knows where it is (`world/Localization.js`, the twin's
+// filter): odometry over the same metres the meter charged, slip from the
+// traction the ground asks for, a fix at 1 Hz from the field's own GNSS.
+// `?rtk=1` gives the field a correction source.
+if (terrain?.analysis) terrain.rtk = new URLSearchParams(location.search).get('rtk') === '1';
+const localization = energy ? new LocalizationTracker('HUMANOID') : null;
+let localizationClockMs = 0;
+let localizationGrade = null;
+let localizationJump = 0;
+if (localization) logger.localizationAt = () => localization.codes();
 function updateEnergy(dt) {
   if (!energy) return;
   const h = engine.headPosition(new THREE.Vector3());
+  const before = energy.distanceM;
   energy.step(dt, h.x, h.z, (x, z) => terrain.groundY(x, z), (x, z) => terrain.surfaceAt(x, z));
+  localizationClockMs += dt * 1000;
+  const slip = tractionDemand('HUMANOID', Math.tan(terrain.slopeAt(h.x, h.z)), terrain.surfaceAt(h.x, h.z));
+  const s = localization.step(localizationClockMs, energy.distanceM - before, slip, () => terrain.gnssAt(h.x, h.z)?.sigma_h_m ?? null);
+  // The first fix after a dead-reckoned stretch: how far the estimate had been off.
+  if (s.poseJumpM > 0 && s.poseJumpM !== localizationJump) logger.event('pose_jump', { jump_m: Math.round(s.poseJumpM * 100) / 100, sigma_m: Math.round(s.sigmaM * 100) / 100 });
+  localizationJump = s.poseJumpM;
+  if (s.grade !== localizationGrade) {
+    if (localizationGrade !== null) logger.event('localization', { grade: s.grade, from: localizationGrade, source: s.source, ko: SOURCE_KO[s.source], sigma_m: Math.round(s.sigmaM * 100) / 100, margin_m: s.marginM, rtk: terrain.rtk });
+    localizationGrade = s.grade;
+  }
 }
 
 /*
@@ -3408,7 +3430,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

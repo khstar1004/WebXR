@@ -98,6 +98,7 @@ export function sensorContext({ engine, hands, logger }, requiredModules = []) {
       ...(logger?.terrainAt ? ['지형 고도 · 경사 · 노면'] : []),
       ...(logger?.fieldAt ? ['기동성 등급 (휴머노이드·사족·UGV·궤도) · 발자국 통과성 지수 (경사·단차·거칠기) · 중계소 통신 품질 · GNSS 측위 (지형·수관 차폐, HDOP)'] : []),
       ...(logger?.energyAt ? ['배터리 에너지 (휴머노이드 기준 Wh · 잔량 % · 소비 전력 W)'] : []),
+      ...(logger?.localizationAt ? ['측위 추정 오차 (오도메트리 + GNSS 칼만 필터, 1σ · 추측항법 여부 · 계획 여유 대비 등급)'] : []),
       ...(logger?.environmentAt ? ['환경 스냅샷 · 시정 · 강수 · 분진 · 풍속 · 조도'] : []),
     ],
     required_modules: [...new Set(requiredModules)],
@@ -209,6 +210,30 @@ export function energyContext(ep) {
   };
 }
 
+/**
+ * How well the robot knew where it was over the episode (`frame.lz`,
+ * `world/Localization.js`): worst and last one-sigma, the share of frames
+ * spent dead-reckoning, the worst grade against the router's clearance and
+ * the longest stretch without a fix. Null where nothing was recorded.
+ */
+export function localizationContext(ep) {
+  const lz = (ep.frames || []).filter((f) => Array.isArray(f.lz));
+  if (!lz.length) return null;
+  const GRADES = ['OK', 'WARN', 'ERROR'];
+  return {
+    platform: 'HUMANOID',
+    sigma_max_m: Math.max(...lz.map((f) => f.lz[0])) / 100,
+    sigma_end_m: lz[lz.length - 1].lz[0] / 100,
+    dead_reckoning_frac: Math.round((lz.filter((f) => f.lz[1] === 1).length / lz.length) * 100) / 100,
+    grade_worst: GRADES[Math.max(...lz.map((f) => f.lz[2]))],
+    longest_without_fix_s: Math.max(...lz.map((f) => f.lz[3])),
+  };
+}
+
+export function localizationLine(l) {
+  return l ? `측위 오차 1σ 최대 ${l.sigma_max_m} m · 종료 ${l.sigma_end_m} m · 추측항법 ${Math.round(l.dead_reckoning_frac * 100)} % · 최악 ${l.grade_worst}${l.longest_without_fix_s > 0 ? ` · 무측위 최장 ${l.longest_without_fix_s} s` : ''}` : null;
+}
+
 /** One readable line for the energy row. */
 export function energyLine(e) {
   return e ? `휴머노이드 ${e.wh} Wh · 배터리 −${e.soc_used_pct} %p (잔량 ${e.soc_end_pct} %) · 이동 ${e.distance_m} m${e.wh_per_100m != null ? ` (${e.wh_per_100m} Wh/100 m)` : ''} · 최대 ${e.peak_w} W` : null;
@@ -255,6 +280,7 @@ export function buildEpisodeCard(ep, ctx) {
       weather: recordedWeather ? { id: recordedWeather.id, ko: recordedWeather.ko || recordedWeather.id, en: recordedWeather.en || recordedWeather.id } : { id: 'indoor', ko: '실내', en: 'indoor' },
       environment,
       energy: energyContext(ep),
+      localization: localizationContext(ep),
       load_kg: spec?.load ?? 0,
       fatigue: fatigueContext(ctx.session, ctx.logger?.archive?.length || 0),
       augment: ep.augmentEn || 'baseline',
@@ -419,6 +445,7 @@ export function cardMarkdown(card) {
     row('디지털 트윈', c.terrain.twin || '—'),
     ...(c.terrain.analysis ? [row('트윈 분석', analysisLine(c.terrain.analysis))] : []),
     ...(c.energy ? [row('에너지', energyLine(c.energy))] : []),
+    ...(c.localization ? [row('측위', localizationLine(c.localization))] : []),
     row('기상', `${c.weather.ko} (${c.weather.en})`),
     row('환경 커버리지', c.environment?.samples ? `최저 시정 ${c.environment.min_visibility_m ?? '—'} m · 저시정 ${c.environment.degraded_pct}% · 상황 ${c.environment.events.join(', ') || '없음'} · 변경 ${c.environment.changes}회` : '—'),
     ...(c.scenario ? [row('수집 시나리오', `${c.scenario.label || c.scenario.profileId} · ${c.scenario.id}`)] : []),
@@ -497,6 +524,7 @@ export function cardRows(card) {
     ['맥락 정보', '지형', terrain],
     ...(c.terrain.analysis ? [['맥락 정보', '트윈 분석', analysisLine(c.terrain.analysis)]] : []),
     ...(c.energy ? [['맥락 정보', '에너지', energyLine(c.energy)]] : []),
+    ...(c.localization ? [['맥락 정보', '측위', localizationLine(c.localization)]] : []),
     ['맥락 정보', '기상', `${c.weather.ko} · ${c.weather.en}`],
     ['맥락 정보', '환경 범위', c.environment?.samples ? `최저 ${c.environment.min_visibility_m ?? '—'} m · 저시정 ${c.environment.degraded_pct}% · ${c.environment.events.join(', ') || '상황 없음'}` : '—'],
     ...(c.scenario ? [['맥락 정보', '시나리오', `${c.scenario.label || c.scenario.profileId} · ${c.scenario.id}`]] : []),

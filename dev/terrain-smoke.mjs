@@ -748,6 +748,64 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('a frame carries Wh x100, state of charge x10, power and distance x10', c.length === 4 && c[3] === Math.round(walk.distanceM * 10) && c[0] === Math.round(walk.wh * 100) && c[1] < 1000 && c[1] > 990 && c[2] > 210, JSON.stringify(c));
 }
 
+/* ---- localization: the twin's filter on the same ground --------------- */
+{
+  const L = await import('../src/world/Localization.js');
+  const { FieldAnalysis } = await import('../src/world/FieldAnalysis.js');
+  const { YANGPYEONG_SITE } = await import('../src/world/Sun.js');
+  const step = (s, ds, fix, at, slip = 0) => L.stepLocalization(s, { platform: 'HUMANOID', distanceM: ds, slip, gnssSigmaM: fix }, at);
+  const one = step(L.createLocalization(), 100, undefined, 1);
+  let many = L.createLocalization();
+  for (let i = 0; i < 100; i++) many = step(many, 1, undefined, i);
+  check('heading error grows as s^3/3, the same in one step or a hundred', Math.abs(one.headPosVar - many.headPosVar) / one.headPosVar < 1e-9 && Math.abs(L.positionSigmaM(one) - L.positionSigmaM(many)) < 1e-9, `${L.positionSigmaM(one).toFixed(3)} m after 100 m`);
+  const parked = step(one, 0, undefined, 2);
+  check('a parked robot holds its estimate: error is bought with distance', L.positionSigmaM(parked) === L.positionSigmaM(one));
+  let tight = L.createLocalization();
+  for (let i = 0; i < 50; i++) tight = step(tight, 0, 0.02, i * 1000);
+  const loose = step(tight, 0, 12, 60000);
+  check('a bad fix never makes a good estimate worse', L.positionSigmaM(loose) <= L.positionSigmaM(tight) + 1e-12, `${L.positionSigmaM(tight).toFixed(3)} -> ${L.positionSigmaM(loose).toFixed(3)} m`);
+  let avg = L.createLocalization();
+  for (let i = 0; i < 1000; i++) avg = step(avg, 0, 3, i * 1000);
+  check('standalone fixes average down only to their correlated floor', Math.abs(L.positionSigmaM(avg) - 0.65 * 3) < 0.01, `${L.positionSigmaM(avg).toFixed(2)} m from 1000 fixes of 3 m`);
+  const still = step(L.createLocalization(), 0, 1, 1);
+  const moved = step(step(L.createLocalization(), 40, undefined, 1), 0, 1, 2);
+  const movedPrior = step(L.createLocalization(), 40, undefined, 1);
+  check('a fix corrects heading only for a robot that has moved', still.headVar === L.createLocalization().headVar && moved.headVar < movedPrior.headVar, `${(Math.sqrt(movedPrior.headVar) * 57.3).toFixed(1)} -> ${(Math.sqrt(moved.headVar) * 57.3).toFixed(1)} deg`);
+  const icy = L.tractionDemand('HUMANOID', 0.1, 'ice');
+  const dry = L.tractionDemand('HUMANOID', 0.1, 'road');
+  check('ice asks for more of the traction there is, and costs position', icy > 3 * dry && L.positionSigmaM(step(L.createLocalization(), 50, undefined, 1, icy)) > L.positionSigmaM(step(L.createLocalization(), 50, undefined, 1, dry)), `demand road ${dry.toFixed(2)} ice ${icy.toFixed(2)}`);
+
+  // On the field: the open bay, the wood, with and without corrections.
+  const fa = new FieldAnalysis(field, meta);
+  const epoch = Date.UTC(2026, 9, 1, 1, 30) / 1000;
+  const bay = spec.stations[0];
+  const tr = fa.crowns[400];
+  const walk = (rtk) => {
+    const t = new L.LocalizationTracker('HUMANOID');
+    let ms = 0;
+    const at = (x, z) => () => fa.gnssAt(x, z, epoch, YANGPYEONG_SITE, { corrections: rtk }).sigma_h_m;
+    for (let i = 0; i < 300; i++) t.step((ms += 100), 0, 0.05, at(bay.x, bay.z));
+    const open = t.summary;
+    const len = Math.hypot(tr.x + 0.4 - bay.x, tr.z + 0.4 - bay.z);
+    const n = Math.ceil(len / 0.12);
+    for (let i = 1; i <= n; i++) t.step((ms += 100), len / n, 0.05, at(bay.x + (tr.x + 0.4 - bay.x) * (i / n), bay.z + (tr.z + 0.4 - bay.z) * (i / n)));
+    const wood = t.summary;
+    for (let i = 0; i < 600; i++) t.step((ms += 100), 0, 0.05, at(tr.x + 0.4, tr.z + 0.4));
+    const waited = t.summary;
+    let jump = 0;
+    for (let i = 1; i <= n; i++) jump = Math.max(jump, t.step((ms += 100), len / n, 0.05, at(tr.x + 0.4 + (bay.x - tr.x - 0.4) * (i / n), tr.z + 0.4 + (bay.z - tr.z - 0.4) * (i / n))).poseJumpM);
+    return { open, wood, waited, back: t.summary, jump, codes: t.codes() };
+  };
+  const sa = walk(false);
+  const rtk = walk(true);
+  check('standalone GNSS cannot hold a humanoid to its own clearance', sa.open.source === 'FUSED' && sa.open.grade === 'ERROR' && sa.open.sigmaM > 1, `${sa.open.sigmaM.toFixed(2)} m vs ${sa.open.marginM} m`);
+  check('with RTK the open bay is OK to centimetres', rtk.open.grade === 'OK' && rtk.open.sigmaM < 0.05, `${rtk.open.sigmaM.toFixed(3)} m`);
+  check('under the wood the robot dead-reckons and its error grows', rtk.wood.source === 'DEAD_RECKONING' && rtk.wood.deadReckonedM > 5 && rtk.wood.sigmaM > rtk.open.sigmaM * 10, `${rtk.wood.sigmaM.toFixed(2)} m after ${rtk.wood.deadReckonedM.toFixed(0)} m`);
+  check('waiting there does not add error, but the clock says it is uncorrected', rtk.waited.sigmaM === rtk.wood.sigmaM && rtk.waited.sinceFixS >= 60 && rtk.waited.grade !== 'OK');
+  check('back in the open the fix lands as a pose jump and the grade recovers', rtk.back.source === 'FUSED' && rtk.back.grade === 'OK' && rtk.jump > 0.5, `jump ${rtk.jump.toFixed(2)} m`);
+  check('a frame carries sigma cm, source, grade, s since fix and dead-reckoned m x10', rtk.codes.length === 5 && rtk.codes[0] === Math.round(rtk.back.sigmaM * 100) && rtk.codes[1] === 0 && rtk.codes[2] === 0, JSON.stringify(rtk.codes));
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

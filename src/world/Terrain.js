@@ -551,9 +551,13 @@ export class TerrainSite {
     return Date.UTC(y, mo - 1, d) / 1000 + this.clock.minute * 60 - this.geo.utcOffsetHours * 3600 + this.elapsed;
   }
 
-  /** The GNSS fix at a point now, for a receiver at a robot's mast height. */
+  /**
+   * The GNSS fix at a point now, for a receiver at a robot's mast height.
+   * Code-phase unless `rtk` says the field has a correction source (`?rtk=1`):
+   * nothing in the twin places a base station here.
+   */
   gnssAt(x, z, antennaM = 1.6) {
-    return this.analysis?.gnssAt(x, z, this.epochSeconds, this.geo, { antennaM }) ?? null;
+    return this.analysis?.gnssAt(x, z, this.epochSeconds, this.geo, { antennaM, corrections: !!this.rtk }) ?? null;
   }
 
   /** Mobility rasters are cached per surface regime: soaked ground is mud. */

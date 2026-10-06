@@ -305,6 +305,10 @@ export async function run() {
   check("every frame carries the robot's battery, and it only drains", haul && enFrames.length === haul.frames.length && enGrows && enFrames.at(-1).en[0] > enFrames[0].en[0], `${enFrames[0]?.en} -> ${enFrames.at(-1)?.en}`);
   const hauled = haul?.card?.context.energy;
   check('the haul card says what the climb cost the pack', !!hauled && hauled.wh > 0 && hauled.distance_m > 0 && hauled.soc_used_pct >= 0, JSON.stringify(hauled));
+  const lzFrames = haul?.frames.filter((f) => Array.isArray(f.lz) && f.lz.length === 5 && f.lz[0] > 0 && f.lz[1] >= 0 && f.lz[1] <= 2 && f.lz[2] >= 0 && f.lz[2] <= 2) || [];
+  check("every frame carries the robot's own position error", haul && lzFrames.length === haul.frames.length, `${lzFrames[0]?.lz} -> ${lzFrames.at(-1)?.lz}`);
+  const loc = haul?.card?.context.localization;
+  check('the card says how well the robot knew where it was', !!loc && loc.sigma_max_m > 0 && ['OK', 'WARN', 'ERROR'].includes(loc.grade_worst), JSON.stringify(loc));
   check('the card carries the twin analysis', !!shell?.card?.context.terrain.analysis?.link && !!shell.card.context.terrain.analysis.place && !!shell.card.context.terrain.analysis.gnss?.fix, shell?.card?.context.terrain.analysis?.gnss?.fix);
   const radio = eps.find((e) => e.task === 'f03_radio');
   const comms = radio?.events.find((e) => e.e === 'task_custom' && e.d?.name === 'comms');
