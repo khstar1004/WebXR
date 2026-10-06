@@ -31,6 +31,9 @@ if (r.status === 0) {
   check('arrays are numpy with the sample shape', cls.subarray(0, 6).toString('latin1') === '\x93NUMPY' && /\(100, 160\)/.test(npyHead(cls)));
   check('a January snow batch is labelled as snow', (rows[0].histogram.snow || 0) > 0 && rows[0].condition.precip === 'snow');
   check('the UAV sample is the overhead one', rows.some((x) => x.rig === 'uav' && x.camera.position[1] > 25));
+  const coco = JSON.parse(await readFile(path.join(out, 'meta', 'detections_coco.json'), 'utf8'));
+  const anns = coco.annotations;
+  check("the actors' boxes are written as COCO, one image per sample", coco.images.length === rows.length && rows.every((x) => Array.isArray(x.detections)) && anns.length === rows.reduce((n, x) => n + x.detections.length, 0) && anns.every((a) => a.bbox.length === 4 && a.cuboid?.size.length === 3 && coco.categories.some((c) => c.id === a.category_id)), `${anns.length} boxes over ${coco.images.length} images`);
 }
 await rm(out, { recursive: true, force: true });
 

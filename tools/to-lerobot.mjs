@@ -488,6 +488,7 @@ if (SYNTH) {
       depth_noisy: r.meta.depth_noisy || null,
       thermal: r.meta.thermal || null,
       histogram: r.meta.semantic?.histogram || null,
+      detections: r.meta.detections?.objects ?? null,
       files,
     });
   }

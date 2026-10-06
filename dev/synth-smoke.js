@@ -246,6 +246,42 @@ export async function run() {
     check('...and is warmer than the ground in LWIR', qt.quadruped_robot > (qt.terrain ?? qt.road ?? qt.snow), JSON.stringify({ robot: qt.quadruped_robot, ground: qt.terrain ?? qt.road }));
   }
 
+  // Detection labels: each kind of actor, 6 m off and facing the camera.
+  {
+    const fills = {};
+    let good = 0;
+    let n = 0;
+    let first = null;
+    for (const kind of ['quadruped', 'person', 'vehicle']) {
+      // Any of that kind with a clear line: a soldier among the camp tents is
+      // rightly invisible, and says nothing about the box.
+      let a = null;
+      let det = null;
+      for (const cand of A.actors.actors.filter((x) => x.kind === kind)) {
+        const d = kind === 'vehicle' ? 11 : 6;
+        A.desktop.teleport(cand.x + Math.sin(cand.yaw) * d, cand.z + Math.cos(cand.yaw) * d, cand.x, cand.z);
+        A.desktop.pitch = -0.15;
+        await sleep(150);
+        const sm = S.capture({ width: W, height: H });
+        det = sm.meta.detections?.objects.find((o) => o.id === cand.id);
+        a = cand;
+        if (det?.visible_px > 0) break;
+      }
+      n++;
+      if (!det) continue;
+      first ??= det;
+      const [, , w, h] = det.amodal_box_px;
+      fills[kind] = Math.round((det.visible_px / Math.max(1, w * h)) * 1000) / 1000;
+      const [mx, my, mw, mh] = det.modal_box_px || [0, 0, 0, 0];
+      const [ax, ay, aw, ah] = det.amodal_box_px;
+      const inside = mx >= ax - 3 && my >= ay - 3 && mx + mw <= ax + aw + 3 && my + mh <= ay + ah + 3;
+      const centre = Math.hypot(det.cuboid.center[0] - a.x, det.cuboid.center[2] - a.z) < 1.5;
+      if (inside && centre && det.detector && det.front_face_visible && !det.truncated) good++;
+    }
+    check('each actor in view gets a cuboid, an amodal box that holds what the mask saw, and a detection', good === n, `${good}/${n} · ${JSON.stringify(fills)}`);
+    check('...with the camera geometry spelled out', !!first && first.corners_px.length === 8 && first.cuboid.size.every((v) => v > 0.2), JSON.stringify(first?.cuboid));
+  }
+
   // More rigs, and the sensor-noised depth beside the clean one.
   const uav = S.capture({ width: 160, height: 100, rig: 'uav' });
   const up = uav.meta.camera.position;

@@ -17,6 +17,7 @@
  *   <out>/meta/samples.jsonl    one row per sample: condition, view, rig,
  *                               intrinsics, pose, histograms, thermal stats, files
  *   <out>/meta/classes.json     the fixed class table
+ *   <out>/meta/detections_coco.json  the actors' boxes as COCO annotations
  *   <out>/meta/info.json        the plan, counts per condition and class totals
  *
  * The same plan and seed give the same viewpoints; sensor noise is seeded
@@ -107,6 +108,7 @@ async function writeSample(json) {
     thermal: m.thermal,
     histogram: m.semantic.histogram,
     environment: m.context?.environment ?? null,
+    detections: m.detections?.objects ?? [],
     files,
   });
   perCondition[cond] = (perCondition[cond] || 0) + 1;
@@ -144,6 +146,36 @@ const code = await new Promise((r) => child.on('close', r));
 await pending;
 await writeFile(path.join(OUT, 'meta', 'samples.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
 await writeFile(path.join(OUT, 'meta', 'classes.json'), JSON.stringify(classes, null, 2) + '\n');
+// The actors' boxes as COCO detection annotations: bbox is the amodal box
+// (the whole object, projected); the modal box, the 3D cuboid, the visible
+// share and the detector's report ride along as extra fields.
+{
+  const coco = { info: { description: 'WebXR 양평 synthetic detections (src/viz/Detections.js)', bbox: 'amodal [x, y, w, h] px' }, images: [], annotations: [], categories: [] };
+  const used = new Map();
+  rows.forEach((r, i) => {
+    coco.images.push({ id: i + 1, file_name: r.files.rgb ?? null, width: r.width, height: r.height, sample_id: r.id });
+    for (const d of r.detections) {
+      used.set(d.class_id, d.kind);
+      coco.annotations.push({
+        id: coco.annotations.length + 1,
+        image_id: i + 1,
+        category_id: d.class_id,
+        bbox: d.amodal_box_px,
+        area: Math.round(d.amodal_box_px[2] * d.amodal_box_px[3] * 10) / 10,
+        iscrowd: 0,
+        track_id: d.id,
+        modal_bbox: d.modal_box_px,
+        visibility: d.visibility,
+        truncated: d.truncated,
+        cuboid: d.cuboid,
+        cuboid_corners_px: d.corners_px,
+        detector: d.detector,
+      });
+    }
+  });
+  coco.categories = [...used].sort((a, b) => a[0] - b[0]).map(([id, kind]) => ({ id, name: (classes || []).find((c) => c.id === id)?.name ?? kind, supercategory: 'actor' }));
+  await writeFile(path.join(OUT, 'meta', 'detections_coco.json'), JSON.stringify(coco) + '\n');
+}
 await writeFile(
   path.join(OUT, 'meta', 'info.json'),
   JSON.stringify(

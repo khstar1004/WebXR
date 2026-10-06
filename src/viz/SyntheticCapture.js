@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { thermalImage, ironbow, THERMAL_SENSOR } from './Thermal.js';
+import { frameDetections, CLASS_FILL } from './Detections.js';
 
 /**
  * Synthetic perception frames off the 양평 twin: RGB, metric depth, semantic
@@ -353,6 +354,58 @@ export class SyntheticCapture {
     return { plan, table, objects };
   }
 
+  /**
+   * The field's moving actors as yawed world boxes, matched to their instance
+   * ids. Each body's own extent is measured once from its geometry (Box3 at
+   * the origin, limbs at rest, upright or lying), then placed with the actor's
+   * yaw; pitch on a slope is left out, as the twin leaves it.
+   */
+  _actorBoxes(objects) {
+    const out = [];
+    const KIND = { person: 'person', quadruped: 'quadruped', vehicle: 'vehicle' };
+    this._boxes ??= new Map();
+    for (const a of this.actors?.()?.actors || []) {
+      const rec = objects.find((o) => o.label === a.id);
+      if (!rec || !KIND[a.kind]) continue;
+      const key = a.id + (a.down ? '|down' : '');
+      let local = this._boxes.get(key);
+      if (!local) {
+        const o = a.obj;
+        const pos = o.position.clone();
+        const rot = o.rotation.clone();
+        // Limbs at rest: a box measured mid-stride is a different box each time.
+        const limbs = [...(o.userData.limbs || []).map((l) => l.j), ...(o.userData.legs || [])];
+        const swing = limbs.map((j) => j.rotation.x);
+        limbs.forEach((j) => (j.rotation.x = 0));
+        o.position.set(0, 0, 0);
+        o.rotation.set(a.down ? -Math.PI / 2 : 0, 0, 0, 'YXZ');
+        o.updateMatrixWorld(true);
+        const b = new THREE.Box3().setFromObject(o);
+        limbs.forEach((j, i) => (j.rotation.x = swing[i]));
+        o.position.copy(pos);
+        o.rotation.copy(rot);
+        o.updateMatrixWorld(true);
+        local = { size: b.getSize(new THREE.Vector3()), center: b.getCenter(new THREE.Vector3()) };
+        this._boxes.set(key, local);
+      }
+      const c = Math.cos(a.yaw);
+      const sn = Math.sin(a.yaw);
+      const p = a.obj.position;
+      out.push({
+        id: a.id,
+        kind: KIND[a.kind],
+        cls: a.obj.userData.actorClass,
+        instance: rec.id,
+        box: {
+          center: { x: p.x + local.center.x * c + local.center.z * sn, y: p.y + local.center.y, z: p.z - local.center.x * sn + local.center.z * c },
+          size: { x: local.size.x, y: local.size.y, z: local.size.z },
+          yaw: a.yaw,
+        },
+      });
+    }
+    return out;
+  }
+
   /** What every label pass leaves out: UI, overlays, particles, lines. */
   _hidden() {
     const out = [];
@@ -596,6 +649,22 @@ export class SyntheticCapture {
       },
       context: this.context(),
       notes: ['tree crowns are labelled without wind sway (few cm at the tips)'],
+    };
+    // Detection labels for the moving actors (`Detections.js`, the twin's
+    // detection projection): cuboid and boxes projected through this camera,
+    // what the instance mask saw, and the detector's report.
+    meta.detections = {
+      model: 'cuboid projected through this camera (ground truth); visibility = visible px / class fill of the projected cuboid; detector score and one seeded box wobble per the twin (detection-projection.ts)',
+      box_order: '[x, y, width, height] px, image top-left origin',
+      class_fill: CLASS_FILL,
+      objects: frameDetections(this._actorBoxes(objects), {
+        viewProjection: new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).elements,
+        width,
+        height,
+        inst,
+        linkQuality: this.terrain?.analysis?.linkToRelay?.(cam.position.x, cam.position.z)?.quality ?? 100,
+        frameIndex: this.count,
+      }),
     };
 
     // A palette preview of the labels and a turbo-ish preview of the depth,

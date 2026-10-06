@@ -1003,6 +1003,45 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('the pack warmed while it charged, and stayed in its window', done.peak_temp_c > 20 && done.peak_temp_c < 40, `${done?.peak_temp_c} C peak`);
 }
 
+/* ---- detections: the twin's projection, against a known camera --------- */
+{
+  const THREE = await import('three');
+  const D = await import('../src/viz/Detections.js');
+  const cam = new THREE.PerspectiveCamera(60, 1.6, 0.1, 500);
+  cam.position.set(0, 1, 10);
+  cam.lookAt(0, 1, 0);
+  cam.updateMatrixWorld(true);
+  const vp = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).elements;
+  const person = (yaw, z = 0) => ({ center: { x: 0, y: 1, z }, size: { x: 0.6, y: 1.8, z: 0.4 }, yaw });
+  const g = D.projectBox(person(0), vp);
+  check('a box dead ahead projects to the middle of the frame, whole', Math.abs(g.box.x + g.box.width / 2 - 0.5) < 1e-6 && Math.abs(g.box.y + g.box.height / 2 - 0.5) < 1e-6 && !g.truncated && g.onScreenRatio === 1);
+  check('its front face shows when it faces the camera, not when it walks away', g.frontFaceVisible && !D.projectBox(person(Math.PI), vp).frontFaceVisible && g.edges.filter((e) => e.hidden).length === 3);
+  check('a box behind the camera is nothing, one through the near plane is truncated', D.projectBox(person(0, 20), vp) === null && D.projectBox({ center: { x: 0, y: 1, z: 10 }, size: { x: 1, y: 1, z: 4 }, yaw: 0 }, vp).truncated);
+  check('the detector is sure of a big, whole, clear object on a good link', D.detectionQuality({ frameArea: 0.02, visibility: 1, onScreenRatio: 1, linkQuality: 100 }) === 1 && D.detectionQuality({ frameArea: 0.005, visibility: 1, onScreenRatio: 1, linkQuality: 100 }) === 0.5);
+  check('...less of a hidden half, cut off, or over a poor link', D.detectionQuality({ frameArea: 0.02, visibility: 0.5, onScreenRatio: 1, linkQuality: 100 }) === 0.5 && Math.abs(D.detectionQuality({ frameArea: 0.02, visibility: 1, onScreenRatio: 0, linkQuality: 0 }) - 0.45 * 0.62) < 1e-9);
+  check('the twin’s dither: deterministic, in [-1, 1]', D.sensorNoise(12345) === D.sensorNoise(12345) && Array.from({ length: 200 }, (_, i) => D.sensorNoise(i)).every((v) => v >= -1 && v <= 1));
+  // A frame: the person fully in the mask, then half hidden, then nearly all.
+  const W = 320;
+  const H = 200;
+  const fill = (frac) => {
+    const inst = new Uint16Array(W * H);
+    const [x0, y0, w, h] = [g.box.x * W, g.box.y * H, g.box.width * W, g.box.height * H];
+    const want = Math.round(w * h * D.CLASS_FILL.person * frac);
+    let k = 0;
+    for (let y = Math.ceil(y0); y < y0 + h && k < want; y++) for (let x = Math.ceil(x0); x < x0 + w && k < want; x++, k++) inst[y * W + x] = 7;
+    return inst;
+  };
+  const obj = [{ id: 'SQD-9', kind: 'person', cls: 16, instance: 7, box: person(0) }];
+  const run = (frac, frameIndex = 3) => D.frameDetections(obj, { viewProjection: vp, width: W, height: H, inst: fill(frac), linkQuality: 90, frameIndex })[0];
+  const whole = run(1);
+  const half = run(0.5);
+  const gone = run(0.08);
+  check('visibility is what the mask saw over what the class fills', Math.abs(whole.visibility - 1) < 0.03 && Math.abs(half.visibility - 0.5) < 0.03, `${whole.visibility} / ${half.visibility}`);
+  check('an object mostly hidden keeps its ground truth but is not detected', gone.detector === null && gone.amodal_box_px[2] > 0 && gone.visible_px > 0);
+  check('the modal box sits inside the amodal one', whole.modal_box_px[0] >= whole.amodal_box_px[0] - 1 && whole.modal_box_px[1] >= whole.amodal_box_px[1] - 1);
+  check('the detector box wobbles the same way for the same frame, and moves frame to frame', JSON.stringify(run(0.5, 3).detector) === JSON.stringify(half.detector) && JSON.stringify(run(0.5, 4).detector.box_px) !== JSON.stringify(half.detector.box_px), `${half.detector.box_px} vs ${run(0.5, 4).detector.box_px}`);
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);
