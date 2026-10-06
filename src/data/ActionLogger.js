@@ -58,6 +58,8 @@ export class ActionLogger {
     this.energyAt = null;
     /** () => [sigma cm, source 0 fused / 1 dead reckoning / 2 none, grade 0 OK / 1 WARN / 2 ERROR, s since fix, dead-reckoned m x10]. */
     this.localizationAt = null;
+    /** () => [casualty state 0 reported..3 on scene, m to go x10, ETA s] while a KASROS request is open, else null. */
+    this.casualtyAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -369,6 +371,11 @@ export class ActionLogger {
     if (this.localizationAt) {
       const lz = this.localizationAt();
       if (lz) frame.lz = lz;
+    }
+    // A KASROS request in progress: where it stands and how far is left.
+    if (this.casualtyAt) {
+      const cs = this.casualtyAt();
+      if (cs) frame.cs = cs;
     }
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;

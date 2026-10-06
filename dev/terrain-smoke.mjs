@@ -854,6 +854,81 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('...asked twice, solved once', live.missionRoutesTo(st.x, st.z) === to);
 }
 
+/* ---- KASROS casualty drill: a soldier down, a robot with the kit ------- */
+{
+  const C = await import('../src/world/Casualty.js');
+  const { ActorSystem } = await import('../src/world/Actors.js');
+  // The pure rules first.
+  const people = [{ id: 'SQD-1', name: '병력 SQD-1', x: 0, z: 0 }, { id: 'SQD-2', name: '병력 SQD-2', x: 50, z: 0 }];
+  const ev0 = C.openCasualtyEvent(people, 0, 0);
+  check('a request lands on a person, with their own triage and the 6.4 kg kit', ev0.site.personId === 'SQD-1' && ev0.triage === '긴급' && ev0.payload.massKg === 6.4 && C.openCasualtyEvent(people, 1, 0).site.personId === 'SQD-2');
+  const roster = [
+    { id: 'H', name: 'H', kind: 'HUMANOID', battery: 90, ready: true, position: { x: 1, z: 0 } },
+    { id: 'Q', name: 'Q', kind: 'QUADRUPED', battery: 90, ready: true, position: { x: 30, z: 0 } },
+    { id: 'Q2', name: 'Q2', kind: 'QUADRUPED', battery: 20, ready: true, position: { x: 2, z: 0 } },
+  ];
+  check('the class decides first, then distance; a flat pack is not sent', C.selectMedicalResponder(roster, ev0).unitId === 'Q' && C.selectMedicalResponder(roster, { ...ev0, refusedBy: ['Q'] }).unitId === 'H');
+  let ref = C.assignCasualtyResponder(ev0, C.selectMedicalResponder(roster, ev0), 0);
+  for (let i = 0; i < ev0.site.candidates.length; i++) ref = C.noteCasualtyRefusal(ref, 'Q', i);
+  check('a refusal walks the approach ring before the asset keeps the job', ref.responderId === 'Q' && ref.approachIndex === ev0.site.candidates.length - 1);
+  ref = C.noteCasualtyRefusal(ref, 'Q', 99);
+  check('...and only then is the asset written off', ref.responderId === undefined && ref.refusedBy[0] === 'Q' && ref.reassignments === 1);
+  let walk = C.markCasualtyDispatched(C.assignCasualtyResponder(ev0, { unitId: 'Q', unitName: 'Q', kind: 'QUADRUPED', distanceM: 30 }, 0), 0);
+  for (let t = 1; t <= 20; t++) walk = C.stepCasualtyEvent(walk, { x: 30 - t, z: 0 }, t * 1000);
+  check('the ETA comes from the measured closing rate, to the handover ring', walk.etaS !== undefined && Math.abs(walk.etaS - (10 - C.HANDOVER_RADIUS_M)) <= 1, `${walk.remainingM} m to go, ETA ${walk.etaS} s`);
+  check('a responder that did not move returns the same object', C.stepCasualtyEvent(walk, { x: 10, z: 0 }, 30000) === walk);
+  const there = C.stepCasualtyEvent(walk, { x: 2, z: 0 }, 31000);
+  check('arrival is measured: inside the ring is on scene, with the standoff', there.state === 'ONSCENE' && there.standoffM === 2 && C.casualtyBanner(there).kicker.includes('완료'));
+
+  // On the field, with the actors planning right of way.
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  const act = new ActorSystem(live, { deconflict: true });
+  act.update(30);
+  const drill = new C.CasualtyDrill({
+    people: () => act.actors.filter((a) => a.kind === 'person' && !a.down).map((a) => ({ id: a.id, name: a.id, x: a.x, z: a.z })),
+    responders: () => {
+      const q = act.get('PATROL-Q1');
+      return [{ id: q.id, name: q.id, kind: 'QUADRUPED', battery: 80, ready: true, position: { x: q.x, z: q.z } }];
+    },
+    plan: (kind, from, to) => live.missionRoute(kind, from, to)?.path ?? null,
+    send: (r, path, ev) => act.dispatch(r.id, path, ev.site.personId),
+    down: (id) => act.down(id),
+    release: (p, r) => {
+      act.release(p);
+      act.release(r);
+    },
+  });
+  let ms = 0;
+  const ev = drill.report(ms);
+  const sq = act.get(ev.site.personId);
+  check('the soldier goes down where they stood and the patrol robot is nominated', sq.down && ev.state === 'ASSIGNED' && ev.responderId === 'PATROL-Q1', `${ev.site.personId} @ ${ev.site.position.x.toFixed(1)},${ev.site.position.z.toFixed(1)}`);
+  const sent = drill.authorise(ms);
+  check('authorised, the route server lays the way and the robot leaves its round', sent?.state === 'EN_ROUTE' && !!act.get('PATROL-Q1').mission && drill.route.lengthM > 5, `${drill.route?.lengthM.toFixed(0)} m`);
+  const lie = [sq.x, sq.z];
+  let arrived = null;
+  let etaSeen = false;
+  for (let i = 0; i < 30 * 240 && !arrived; i++) {
+    act.update(1 / 30);
+    ms += 1000 / 30;
+    const changed = drill.step(ms);
+    if (drill.event.etaS !== undefined) etaSeen = true;
+    if (changed) arrived = changed;
+  }
+  check('the robot reaches the casualty and hands the kit over, measured', arrived?.state === 'ONSCENE' && arrived.standoffM <= C.HANDOVER_RADIUS_M && etaSeen, arrived ? `on scene after ${((arrived.arrivedAt - arrived.dispatchedAt) / 1000).toFixed(0)} s, ${arrived.standoffM} m off` : `${drill.event.remainingM} m to go`);
+  check('the casualty did not move while they lay there', Math.hypot(sq.x - lie[0], sq.z - lie[1]) < 1e-6);
+  for (let i = 0; i < 150; i++) act.update(1 / 30);
+  const qd = act.get('PATROL-Q1');
+  check('the robot comes to rest beside the casualty, not on them', Math.abs(Math.hypot(qd.x - lie[0], qd.z - lie[1]) - C.APPROACH_RADII_M[0]) < 0.05, `${Math.hypot(qd.x - lie[0], qd.z - lie[1]).toFixed(2)} m`);
+  drill.clear();
+  act.update(1 / 30);
+  check('standing down: the soldier gets up and the robot goes back to its round', !sq.down && !act.get('PATROL-Q1').mission && drill.event === null);
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

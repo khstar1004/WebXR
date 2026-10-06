@@ -1806,12 +1806,13 @@ export class TerrainSite {
     if (this._layerJob) this._stepLayerJob(this.engine?.mode === 'xr' ? 1.5 : 3);
     else if (this._routeJob) this._stepRouteJob();
     // Labels turn to the reader about the vertical, like a sign would: the
-    // places and the route ETAs.
+    // places, the route ETAs, and any the app hands over (`billboards`).
     const face = (o) => {
       if (o.userData.billboard) o.rotation.y = Math.atan2(head.x - o.position.x, head.z - o.position.z);
     };
     if (this._layerGroup?.visible) this._layerGroup.children.forEach(face);
     if (this._routeGroup?.visible) this._routeGroup.children.forEach(face);
+    this.billboards?.forEach(face);
     this.windTime.value += dt;
     this.elapsed += dt;
     this._lodT += dt;

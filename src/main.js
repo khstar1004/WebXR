@@ -70,6 +70,8 @@ import { ActorSystem, ACTOR_KINDS } from './world/Actors.js';
 import { ProximityMonitor, LEVEL_KO } from './world/Proximity.js';
 import { EnergyMeter } from './world/Energy.js';
 import { LocalizationTracker, tractionDemand, SOURCE_KO } from './world/Localization.js';
+import { CasualtyDrill, casualtyBanner } from './world/Casualty.js';
+import { makeLabel } from './world/materials.js';
 import { DemoTour } from './ui/DemoTour.js';
 import { TwinLink } from './net/TwinLink.js';
 import { AnnotationStore } from './data/Annotations.js';
@@ -887,6 +889,109 @@ function updateProximity(dt) {
     }
   }
 }
+/*
+ * KASROS casualty drill (`world/Casualty.js`, the twin's casualty-response):
+ * one of the soldiers goes down, the console picks the robot that carries the
+ * medical kit -- the patrol quadruped first, the operator's humanoid next --
+ * the operator authorises, the twin's route server lays the way, and arrival
+ * is measured. The patrol robot keeps its own battery for the 25 % rule.
+ */
+const patrolMeter = actors?.get('PATROL-Q1') ? new EnergyMeter('QUADRUPED') : null;
+let casualtyClockMs = 0;
+const casualty = actors && terrain?.analysis
+  ? new CasualtyDrill({
+    people: () => actors.actors.filter((a) => a.kind === 'person' && !a.down).map((a) => ({ id: a.id, name: `병력 ${a.id}`, x: a.x, z: a.z })),
+    responders: () => {
+      const out = [];
+      const q = actors.get('PATROL-Q1');
+      if (q && !q.down) out.push({ id: q.id, name: '순찰 사족로봇 PATROL-Q1', kind: 'QUADRUPED', battery: patrolMeter.socPct, ready: true, position: { x: q.x, z: q.z } });
+      if (energy) {
+        const h = engine.headPosition(new THREE.Vector3());
+        out.push({ id: 'OPERATOR', name: '조작자 휴머노이드', kind: 'HUMANOID', battery: energy.socPct, ready: true, position: { x: h.x, z: h.z } });
+      }
+      return out;
+    },
+    plan: (kind, from, to) => terrain.missionRoute(kind, from, to)?.path ?? null,
+    send: (r, path, ev) => {
+      if (r.id !== 'OPERATOR') actors.dispatch(r.id, path, ev.site.personId);
+      else hud.toast(`${ev.site.name}에게 ${ev.payload.name} 수송`, 'warn', `조작자가 대응 자산 · ${Math.round(path.length > 1 ? path.reduce((d, p, i) => (i ? d + Math.hypot(p[0] - path[i - 1][0], p[1] - path[i - 1][1]) : 0), 0) : 0)} M`);
+    },
+    down: (id) => actors.down(id),
+    release: (personId, responderId) => {
+      actors.release(personId);
+      if (responderId && responderId !== 'OPERATOR') actors.release(responderId);
+    },
+  })
+  : null;
+if (casualty) logger.casualtyAt = () => casualty.codes();
+/** The twin's marker over the person: two words, one of them an alarm. */
+let casualtyMarker = null;
+function casualtyMark(ev) {
+  if (casualtyMarker) {
+    terrain.billboards?.delete(casualtyMarker);
+    casualtyMarker.parent?.remove(casualtyMarker);
+    casualtyMarker.material?.map?.dispose?.();
+    casualtyMarker.geometry?.dispose?.();
+    casualtyMarker = null;
+  }
+  if (!ev) return;
+  const done = ev.state === 'ONSCENE';
+  casualtyMarker = makeLabel(done ? '환자 인계 완료' : '환자 발생!', {
+    width: 2.4, height: 0.62, color: '#ffffff', bg: done ? 'rgba(20,110,70,0.9)' : 'rgba(170,30,40,0.92)',
+    sub: `${ev.id} · ${ev.triage} · ${ev.responderName ?? '대응 자산 없음'}`, subColor: '#f3d7d7', px: 200,
+  });
+  const { x, z } = ev.site.position;
+  casualtyMarker.position.set(x, terrain.groundY(x, z) + 2.3, z);
+  casualtyMarker.userData.billboard = true;
+  engine.scene.add(casualtyMarker);
+  (terrain.billboards ??= new Set()).add(casualtyMarker);
+}
+function casualtyRecord(kind, ev) {
+  casualtyMark(ev);
+  const b = casualtyBanner(ev);
+  logger.event('casualty', {
+    kind,
+    id: ev.id,
+    state: ev.state,
+    person: ev.site.personId,
+    at: [Math.round(ev.site.position.x * 10) / 10, Math.round(ev.site.position.z * 10) / 10],
+    triage: ev.triage,
+    responder: ev.responderId ?? null,
+    responder_kind: ev.responderKind ?? null,
+    remaining_m: ev.remainingM ?? null,
+    route_m: casualty.route ? Math.round(casualty.route.lengthM * 10) / 10 : null,
+    refused_by: ev.refusedBy ?? [],
+    standoff_m: ev.standoffM ?? null,
+  });
+  hud.toast(b.headline, ev.state === 'ONSCENE' ? 'ok' : 'warn', b.action);
+}
+/** The panel's one button: report, then authorise, then (once handed over) stand down. */
+function casualtyAction() {
+  if (!casualty) return false;
+  const ev = casualty.event;
+  if (!ev) {
+    const opened = casualty.report(casualtyClockMs);
+    if (opened) casualtyRecord('report', opened);
+    return !!opened;
+  }
+  if (ev.state === 'ASSIGNED') {
+    const sent = casualty.authorise(casualtyClockMs);
+    casualtyRecord(sent ? 'dispatch' : 'no_route', casualty.event);
+    return true;
+  }
+  const done = casualty.clear();
+  casualtyMark(null);
+  if (done) logger.event('casualty', { kind: 'clear', id: done.id, state: done.state });
+  return !!done;
+}
+function updateCasualty(dt) {
+  if (!casualty) return;
+  casualtyClockMs += dt * 1000;
+  const q = actors.get('PATROL-Q1');
+  if (patrolMeter && q) patrolMeter.step(dt, q.x, q.z, (x, z) => terrain.groundY(x, z), (x, z) => terrain.surfaceAt(x, z));
+  const changed = casualty.step(casualtyClockMs);
+  if (changed) casualtyRecord('arrive', changed);
+}
 let contactClockMs = 0;
 let contactBeacon = null;
 const contactLink = () => {
@@ -1251,6 +1356,8 @@ conditionsPanel = new ConditionsPanel({
     return true;
   },
   getEw: () => (terrain ? { active: terrain.ewActive, level: terrain.ewLevel } : null),
+  getCasualty: () => (casualty ? { state: casualty.event?.state ?? null, name: casualty.event?.site.name ?? null, responder: casualty.event?.responderName ?? null } : null),
+  casualtyAction,
   setEw: (level) => (terrain ? (terrain.setJammer(level), true) : false),
   getLayer: () => terrain?.layer?.id ?? null,
   setLayer: (id) => {
@@ -2842,6 +2949,7 @@ engine.add((dt, t) => {
   twin?.update(dt);
   // Who gave way to whom among the actors goes into the episode stream.
   if (actors) for (const ev of actors.update(dt)) logger.event('deconflict', ev);
+  updateCasualty(dt);
   updateProximity(dt);
   updateEnergy(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
@@ -3430,7 +3538,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

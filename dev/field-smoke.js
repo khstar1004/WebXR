@@ -87,6 +87,16 @@ export async function run() {
   check('the next press is the barrage', T.ewLevel === 2 && T.analysisAt(b3.x, b3.z).ew.effective < 45, `effective ${T.analysisAt(b3.x, b3.z).ew.effective}`);
   conditionPanel.onSelect('ew:toggle');
   check('...and the third stops it', !T.ewActive);
+  // KASROS: one button reports, authorises and stands down.
+  conditionPanel.onSelect('casualty:act');
+  const cas1 = A.casualty?.event;
+  check('the panel reports a casualty on a soldier and nominates a robot', cas1?.state === 'ASSIGNED' && !!A.actors.get(cas1.site.personId)?.down && !!cas1.responderId, cas1 ? `${cas1.site.name} → ${cas1.responderName}` : 'none');
+  conditionPanel.onSelect('casualty:act');
+  const cas2 = A.casualty?.event;
+  check('...authorises it, and the route server sends the responder', cas2?.state === 'EN_ROUTE' && A.casualty.route?.lengthM > 0 && (cas2.responderId === 'OPERATOR' || !!A.actors.get(cas2.responderId)?.mission), `${cas2?.responderId} · ${Math.round(A.casualty.route?.lengthM ?? 0)} m`);
+  check('...frames carry the request while it is open', Array.isArray(A.casualty.codes()) && A.casualty.codes()[0] === 2);
+  conditionPanel.onSelect('casualty:act');
+  check('...and stands down: the soldier gets up', A.casualty.event === null && !A.actors.get(cas1.site.personId).down);
 
   const h = harness();
   const { E, D } = h;

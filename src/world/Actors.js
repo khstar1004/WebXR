@@ -48,12 +48,13 @@ const DARK = 0x2b2f26;
 
 /** A polyline with cumulative length, sampled by distance. */
 class Track {
-  constructor(points, pingPong = false) {
+  constructor(points, pingPong = false, clampEnds = false) {
     this.p = points.map(([x, z]) => [x, z]);
     this.cum = [0];
     for (let i = 1; i < this.p.length; i++) this.cum.push(this.cum[i - 1] + Math.hypot(this.p[i][0] - this.p[i - 1][0], this.p[i][1] - this.p[i - 1][1]));
     this.length = this.cum.at(-1) || 1;
     this.pingPong = pingPong;
+    this.clampEnds = clampEnds;
   }
   /** Position and heading at a travelled distance; loops or bounces. */
   at(s) {
@@ -66,7 +67,8 @@ class Track {
         d = period - d;
         dir = -1;
       }
-    } else d = ((s % this.length) + this.length) % this.length;
+    } else if (this.clampEnds) d = Math.min(this.length, Math.max(0, s));
+    else d = ((s % this.length) + this.length) % this.length;
     let i = 1;
     while (i < this.cum.length - 1 && this.cum[i] < d) i++;
     const a = this.p[i - 1];
@@ -234,7 +236,8 @@ export class ActorSystem {
     const n = Math.round(this.lookaheadS / this.planStepS);
     const rate = reverse ? -REVERSE_FRACTION : 1;
     for (let k = 0; k <= n; k++) {
-      const s = hold ? a.s : a.s + rate * k * this.planStepS * a.K.speed;
+      let s = hold || a.down ? a.s : a.s + rate * k * this.planStepS * a.K.speed;
+      if (a.mission) s = Math.min(s, a.track.length);
       // The side-step takes time; predicting it as instant made every hold
       // look safe two seconds before it was.
       const latK = a.lat + Math.sign(lat - a.lat) * Math.min(Math.abs(lat - a.lat), LATERAL_RATE_MPS * k * this.planStepS);
@@ -259,6 +262,8 @@ export class ActorSystem {
     const margin = (a, above, path) => {
       let worst = { m: Infinity };
       for (const b of above) {
+        // A responder closing on its casualty is the point, not a conflict.
+        if (a.mission?.target === b.id || b.mission?.target === a.id) continue;
         const ca = closestApproach(path, futures.get(b.id));
         const req = requiredSeparationM(a.kind, b.kind);
         if (ca.separationM - req < worst.m) worst = { m: ca.separationM - req, b, sep: ca.separationM, req, inS: ca.t * this.planStepS };
@@ -282,6 +287,8 @@ export class ActorSystem {
       }
     }
     for (const a of byRank) {
+      // A casualty has no options; the others give way to where they lie.
+      if (a.down) continue;
       const above = this.actors.filter((b) => b !== a && outranks(b, a));
       if (!above.length) continue;
       const goOn = margin(a, above, this._predict(a, { hold: false, lat: 0 }));
@@ -368,9 +375,14 @@ export class ActorSystem {
     for (const a of this.actors) {
       // Where the body is going this tick: along the track (back along it
       // when backing up) plus the side-step, which goes at a walking pace.
-      const along = a.holding ? 0 : (a.reverse ? -REVERSE_FRACTION : 1) * a.K.speed;
+      let along = a.holding || a.down ? 0 : (a.reverse ? -REVERSE_FRACTION : 1) * a.K.speed;
+      // A responder stops at the end of its path rather than going round.
+      if (a.mission && a.s + along * dt >= a.track.length) {
+        along = Math.max(0, (a.track.length - a.s) / Math.max(dt, 1e-6));
+        a.mission.arrived = true;
+      }
       const dl = a.latTarget - a.lat;
-      const side = Math.sign(dl) * Math.min(Math.abs(dl), LATERAL_RATE_MPS * dt);
+      const side = a.down ? 0 : Math.sign(dl) * Math.min(Math.abs(dl), LATERAL_RATE_MPS * dt);
       // Where the body goes is unchanged by any of the heading below: the
       // planner predicts positions, and free-running actors stay a function
       // of field time.
@@ -403,6 +415,19 @@ export class ActorSystem {
       const y = T.groundY(x, z);
       a.obj.position.set(x, y, z);
       a.obj.rotation.set(0, a.yaw, 0);
+      if (a.down) {
+        // On their back, feet where they stood. Yaw first, then lie down.
+        a.order0 ??= a.obj.rotation.order;
+        a.obj.rotation.set(-Math.PI / 2, a.yaw, 0, 'YXZ');
+        a.obj.position.y = y + 0.16;
+        a.x = x;
+        a.z = z;
+        continue;
+      }
+      if (a.order0) {
+        a.obj.rotation.order = a.order0;
+        a.order0 = null;
+      }
       if (a.kind === 'vehicle') {
         // Pitch with the grade under the wheelbase.
         const fx = Math.sin(a.yaw) * 1.3;
@@ -422,6 +447,59 @@ export class ActorSystem {
     const ev = this.events;
     this.events = [];
     return ev;
+  }
+
+  /* ---- casualty drill (`Casualty.js`) ------------------------------------- */
+
+  get(id) {
+    return this.actors.find((a) => a.id === id) || null;
+  }
+
+  /** Put a person down where they stand: a casualty. They lie still until released. */
+  down(id) {
+    const a = this.get(id);
+    if (!a || a.kind !== 'person' || a.down) return false;
+    a.down = true;
+    a.holding = true;
+    a.reverse = false;
+    a.latTarget = a.lat;
+    a.stoppedFor?.clear();
+    return true;
+  }
+
+  /**
+   * Send an actor off its round along `path` ([x, z], from where it stands),
+   * to attend `target`; it stops at the end of the path. The pair is left out
+   * of right of way: the responder is meant to close on the casualty.
+   */
+  dispatch(id, path, target) {
+    const a = this.get(id);
+    if (!a || a.down || path.length < 2) return false;
+    a.home ??= { track: a.track, s: a.s, offset: a.offset, lat: a.lat };
+    a.track = new Track(path, false, true);
+    a.s = 0;
+    a.offset = 0;
+    a.lat = 0;
+    a.latTarget = 0;
+    a.holding = false;
+    a.reverse = false;
+    a.stoppedFor?.clear();
+    a.mission = { target, arrived: false };
+    return true;
+  }
+
+  /** Back to the round: a responder resumes where it left it, a casualty gets up. */
+  release(id) {
+    const a = this.get(id);
+    if (!a) return false;
+    if (a.home) {
+      Object.assign(a, { track: a.home.track, s: a.home.s, offset: a.home.offset, lat: a.home.lat, latTarget: 0 });
+      a.home = null;
+    }
+    a.mission = null;
+    a.down = false;
+    a.holding = false;
+    return true;
   }
 
   /** For the frame record: [kind code, x, z, yaw] per actor. */
