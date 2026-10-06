@@ -58,7 +58,7 @@ function chevronTexture() {
  * points after simplification, and twenty draw calls of two triangles each is
  * the kind of thing that quietly costs more than everything it guides you to.
  */
-function ribbonGeometry(points, width, y, groundAt = null) {
+export function ribbonGeometry(points, width, y, groundAt = null) {
   const half = width / 2;
   const pos = [];
   const uv = [];

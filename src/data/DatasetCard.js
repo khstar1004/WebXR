@@ -64,7 +64,18 @@ export function terrainContext(site, x, z) {
     // The twin's own reading of the same point: mobility per platform and the
     // radio link to the relay (src/world/FieldAnalysis.js).
     ...(site.analysisAt ? { analysis: site.analysisAt(x, z) } : {}),
+    // How a mission planned on the console would get a machine here from the
+    // motor pool: the twin's route server, per platform (src/world/RouteGraph.js).
+    ...(site.missionRoutesTo ? { mission_routes: site.missionRoutesTo(x, z) } : {}),
   };
+}
+
+/** One line for the mission routes: ETA, energy and road share per platform. */
+export function routesLine(m) {
+  if (!m) return null;
+  const K = { HUMANOID: '휴머노이드', QUADRUPED: '사족', UGV: 'UGV', TRACKED: '궤도' };
+  const legs = Object.entries(m.routes || {}).map(([id, r]) => (r ? `${K[id] || id} ${r.eta_s} s · ${r.wh} Wh · 도로 ${r.road_pct}%` : `${K[id] || id} 경로 없음`));
+  return `${m.from} → 여기 (${m.regime}): ${legs.join(' / ')}`;
 }
 
 /** One line for the twin analysis on a card: place, per-platform class, link. */
@@ -444,6 +455,7 @@ export function cardMarkdown(card) {
     row('지형', c.terrain.kind === 'terrain' ? `${c.terrain.site} · 고도 ${c.terrain.elevation_m} m · 경사 ${c.terrain.slope_deg}° · 노면 ${c.terrain.surface} · 프레임 ${c.terrain.frame} @ [${c.terrain.at}]` : `${c.terrain.site} · ${c.terrain.floor || c.terrain.surface}`),
     row('디지털 트윈', c.terrain.twin || '—'),
     ...(c.terrain.analysis ? [row('트윈 분석', analysisLine(c.terrain.analysis))] : []),
+    ...(c.terrain.mission_routes ? [row('임무 경로', routesLine(c.terrain.mission_routes))] : []),
     ...(c.energy ? [row('에너지', energyLine(c.energy))] : []),
     ...(c.localization ? [row('측위', localizationLine(c.localization))] : []),
     row('기상', `${c.weather.ko} (${c.weather.en})`),
@@ -523,6 +535,7 @@ export function cardRows(card) {
     ['기본 정보', '시설', `${b.facility} · ${b.facility_code}`],
     ['맥락 정보', '지형', terrain],
     ...(c.terrain.analysis ? [['맥락 정보', '트윈 분석', analysisLine(c.terrain.analysis)]] : []),
+    ...(c.terrain.mission_routes ? [['맥락 정보', '임무 경로', routesLine(c.terrain.mission_routes)]] : []),
     ...(c.energy ? [['맥락 정보', '에너지', energyLine(c.energy)]] : []),
     ...(c.localization ? [['맥락 정보', '측위', localizationLine(c.localization)]] : []),
     ['맥락 정보', '기상', `${c.weather.ko} · ${c.weather.en}`],

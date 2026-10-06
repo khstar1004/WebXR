@@ -806,6 +806,54 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('a frame carries sigma cm, source, grade, s since fix and dead-reckoned m x10', rtk.codes.length === 5 && rtk.codes[0] === Math.round(rtk.back.sigmaM * 100) && rtk.codes[1] === 0 && rtk.codes[2] === 0, JSON.stringify(rtk.codes));
 }
 
+/* ---- mission routes: the twin's route server on the same ground -------- */
+{
+  const R = await import('../src/world/RouteGraph.js');
+  const { FieldAnalysis, PLATFORMS } = await import('../src/world/FieldAnalysis.js');
+  const dryA = new FieldAnalysis(field, meta);
+  const wetA = new FieldAnalysis(field, meta, { surfaceAt: (x, z) => (field.surfaceAt(x, z) === 'road' ? 'road' : 'mud') });
+  const P = Object.fromEntries(dryA.places.map((p) => [p.id, p]));
+  const g = R.buildRouteGraph(dryA, 'UGV');
+  const mob = dryA.mobilityMap('UGV', 'dry');
+  const cls = (x, z) => mob.cls[Math.round((z - field.bounds.minZ) / mob.cell) * mob.nx + Math.round((x - field.bounds.minX) / mob.cell)];
+  check('the graph keeps only ground the platform can be on', g.nodes.length > 3000 && g.nodes.every((n) => cls(n.x, n.z) !== 2), `${g.nodes.length} nodes, ${g.edges.length} edges`);
+  const plan = R.planRoute(g, P.CAMP, P.RANGE);
+  const straight = Math.hypot(P.CAMP.x - P.RANGE.x, P.CAMP.z - P.RANGE.z);
+  let crosses = 0;
+  for (let i = 1; i < plan.waypoints.length; i++) {
+    const [ax, az] = plan.waypoints[i - 1];
+    const [bx, bz] = plan.waypoints[i];
+    for (let k = 1; k < 8; k++) if (cls(ax + ((bx - ax) * k) / 8, az + ((bz - az) * k) / 8) === 2) crosses++;
+  }
+  check('a plan never crosses NO-GO ground, steps included', !!plan && crosses === 0 && plan.distanceM >= straight - 3, `${plan?.distanceM.toFixed(0)} m vs ${straight.toFixed(0)} m straight`);
+  check('...nor an edge past 85 % of the gradeability', g.edges.filter((e) => plan.nodes.some((n, i) => i && ((e.a === n && e.b === plan.nodes[i - 1]) || (e.b === n && e.a === plan.nodes[i - 1])))).every((e) => e.maxGrade <= PLATFORMS.UGV.maxGrade * 0.85));
+  check('the cost is seconds: traversal plus the off-road penalty', Math.abs(plan.costS - (plan.breakdown.TRAVERSAL + plan.breakdown.ROAD + plan.breakdown.GRADE)) < 1e-6 && plan.breakdown.TRAVERSAL > 0);
+  const gw = R.buildRouteGraph(wetA, 'UGV', { key: 'wet' });
+  const wet = R.assessRoute(wetA, R.planRoute(gw, P.CAMP, P.RANGE));
+  const dry = R.assessRoute(dryA, plan);
+  check('in the rain the UGV takes the road the mud makes worth it', wet.road_pct > dry.road_pct + 20 && wet.eta_s > dry.eta_s && wet.wh > dry.wh, `road ${dry.road_pct}% -> ${wet.road_pct}%, ${dry.eta_s} -> ${wet.eta_s} s, ${dry.wh} -> ${wet.wh} Wh`);
+  check('...and some of the field is cut off from the motor pool', R.planRoute(gw, P['MOTOR-POOL'], P.RELAY) === null && R.planRoute(g, P['MOTOR-POOL'], P.RELAY) !== null);
+  const linkAt = (i) => dryA.linkToRelay(g.nodes[i].x, g.nodes[i].z).quality;
+  // From the camp to a point on the patrol road behind the ridge from the relay.
+  const [rx, rz] = meta.routes[0].points[80];
+  const withLink = R.planRoute(g, P.CAMP, { x: rx, z: rz }, { scorers: R.MISSION_SCORERS, linkAt });
+  const noLink = R.planRoute(g, P.CAMP, { x: rx, z: rz });
+  const worst = (p) => Math.min(...p.nodes.map(linkAt));
+  check('the link scorer keeps the route where the robot can be commanded', withLink.breakdown.LINK >= 0 && worst(withLink) >= 80 && worst(noLink) < 80 && withLink.distanceM > noLink.distanceM, `worst link ${worst(noLink)} -> ${worst(withLink)}, ${noLink.distanceM.toFixed(0)} -> ${withLink.distanceM.toFixed(0)} m`);
+  const stops = R.thinCorridor(plan.waypoints, 6);
+  check('a corridor thins to its corners and keeps the goal', stops.length <= 6 && stops.at(-1) === plan.waypoints.at(-1));
+
+  // On the site: from the motor pool to a bay, for every platform.
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._buildAnalysis();
+  const st = spec.stations[2];
+  const to = live.missionRoutesTo(st.x, st.z);
+  check('a bay carries the mission route from the motor pool for every platform', to.from === 'MOTOR-POOL' && Object.values(to.routes).every((r) => r && r.eta_s > 0 && r.wh > 0 && r.min_trav > 0), Object.entries(to.routes).map(([k, r]) => `${k} ${r?.eta_s}s/${r?.wh}Wh`).join(' '));
+  check('...asked twice, solved once', live.missionRoutesTo(st.x, st.z) === to);
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

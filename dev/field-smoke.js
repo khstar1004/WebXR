@@ -62,7 +62,14 @@ export async function run() {
   check('every analysis layer compiles and the cycle returns to the photograph', broken.length === 0 && shown.at(-1) === 'off' && shown.length === 7, shown.join(' > '));
   T.setLayer('mob:UGV');
   check('a mobility layer paints a texture over the field', !!T._layerUniforms.uLayer.value && T._layerUniforms.uLayerK.value === 1 && !!T._layerGroup);
+  // Its mission routes are solved a frame at a time; drive the job to the end.
+  // (the overlay's label module is fetched on first use, so wait for the job)
+  for (let i = 0; i < 100 && !T._routeJob && !T.routeSummary; i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 20 && T._routeJob; i++) T._stepRouteJob();
+  const routeKids = T._routeGroup?.children || [];
+  check('the UGV layer draws its mission routes from the motor pool, labelled', T._routeGroup?.visible && Object.keys(T.routeSummary?.routes || {}).length === 5 && routeKids.filter((o) => o.userData.route).length >= 4 && routeKids.filter((o) => o.userData.routeLabel).length === 5, JSON.stringify(Object.fromEntries(Object.entries(T.routeSummary?.routes || {}).map(([k, r]) => [k, r ? `${r.eta_s}s/${r.wh}Wh/${r.road_pct}%` : null]))));
   T.setLayer(null);
+  check('...and hides them with the layer', T._routeGroup && !T._routeGroup.visible);
   conditionPanel.onSelect('clock:1110');
   check('the panel clock moves the sun and records the change', T.sunSnapshot().clock === '18:30' && A.factory.lightOffset.y < 12 * 0.5, `${T.sunSnapshot().clock} alt ${T.sunSnapshot().sun_alt_deg}°`);
   conditionPanel.onSelect('layer:comms');
@@ -309,6 +316,7 @@ export async function run() {
   check("every frame carries the robot's own position error", haul && lzFrames.length === haul.frames.length, `${lzFrames[0]?.lz} -> ${lzFrames.at(-1)?.lz}`);
   const loc = haul?.card?.context.localization;
   check('the card says how well the robot knew where it was', !!loc && loc.sigma_max_m > 0 && ['OK', 'WARN', 'ERROR'].includes(loc.grade_worst), JSON.stringify(loc));
+  check('the card carries the mission routes from the motor pool', Object.values(shell?.card?.context.terrain.mission_routes?.routes || {}).filter(Boolean).length === 4, JSON.stringify(shell?.card?.context.terrain.mission_routes?.routes?.UGV ? { ...shell.card.context.terrain.mission_routes.routes.UGV, stops: undefined } : null));
   check('the card carries the twin analysis', !!shell?.card?.context.terrain.analysis?.link && !!shell.card.context.terrain.analysis.place && !!shell.card.context.terrain.analysis.gnss?.fix, shell?.card?.context.terrain.analysis?.gnss?.fix);
   const radio = eps.find((e) => e.task === 'f03_radio');
   const comms = radio?.events.find((e) => e.e === 'task_custom' && e.d?.name === 'comms');

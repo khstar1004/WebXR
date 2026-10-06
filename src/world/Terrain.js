@@ -3,6 +3,8 @@ import { Heightfield, WalkMask } from './Heightfield.js';
 import { preserveAlphaCoverage } from './AlphaMips.js';
 import { FieldAnalysis, PLATFORMS, LINK_KO } from './FieldAnalysis.js';
 import { routeEnergy } from './Energy.js';
+import { ribbonGeometry } from './Wayfinding.js';
+import { buildRouteGraph, planRoute, assessRoute, MISSION_SCORERS } from './RouteGraph.js';
 import { DRILL_JAMMERS, EW_LEVELS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
 import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt, precipitationAt } from './Sun.js';
 
@@ -28,6 +30,25 @@ export const ANALYSIS_LAYERS = [
   { id: 'viewshed', ko: '관측소 가시권 · 사격장 OP', en: 'VIEWSHED · RANGE OP' },
   { id: 'ew', ko: '전자 방해 · 잡음 상승', en: 'EW · NOISE RISE' },
 ];
+/**
+ * Corner-cutting for drawing a lattice path: the plan steps cell to cell on an
+ * eight-connected 3 m grid, which reads as a staircase along a curving road.
+ * Drawing only -- the plan and its figures are the node path's.
+ */
+function chaikin(pts) {
+  if (pts.length < 3) return pts;
+  const out = [pts[0]];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    out.push([0.75 * ax + 0.25 * bx, 0.75 * az + 0.25 * bz], [0.25 * ax + 0.75 * bx, 0.25 * az + 0.75 * bz]);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** Route line colour per platform on the mobility layers. */
+const ROUTE_RGB = { HUMANOID: '#7fd1ff', QUADRUPED: '#c49bff', UGV: '#ffe066', TRACKED: '#ff9f6b' };
 const LAYER_RGB = {
   GO: [57, 217, 138],
   SLOW_GO: [255, 138, 40],
@@ -699,6 +720,7 @@ export class TerrainSite {
     if (!def) {
       u.uLayerK.value = 0;
       if (this._layerGroup) this._layerGroup.visible = false;
+      if (this._routeGroup) this._routeGroup.visible = false;
       return null;
     }
     this._paintLayer();
@@ -737,8 +759,10 @@ export class TerrainSite {
       }
       this._layerKey = def.id + '|' + this.mobilityKey;
       this._setLayerTexture(rgba, map.nx, map.nz);
+      this._showRoutes(def.platform);
       return;
     }
+    if (this._routeGroup) this._routeGroup.visible = false;
     this._layerKey = def.id;
     const cached = this._layerCache.get(def.id);
     if (cached) {
@@ -835,6 +859,125 @@ export class TerrainSite {
   }
 
   /** Named places from the twin's site works, and the patrol road, drawn once. */
+  /* ---- mission routes ------------------------------------------------------ */
+
+  /** A platform's route graph under the ground as it is now, cached per surface regime. */
+  routeGraph(platform) {
+    const key = this.mobilityKey;
+    this._routeGraphs ??= new Map();
+    const id = `${platform}|${key}`;
+    if (!this._routeGraphs.has(id)) this._routeGraphs.set(id, buildRouteGraph(this.analysis, platform, { key }));
+    return this._routeGraphs.get(id);
+  }
+
+  /**
+   * The twin's mission route for a platform between two points (`RouteGraph.js`):
+   * time, road preference, the relay link and the grade ceiling, assessed for
+   * energy, footing and link. `path` is the full node path, for drawing.
+   */
+  missionRoute(platform, from, to) {
+    if (!this.analysis) return null;
+    const g = this.routeGraph(platform);
+    const plan = planRoute(g, from, to, { scorers: MISSION_SCORERS, linkAt: (i) => this.analysis.linkToRelay(g.nodes[i].x, g.nodes[i].z)?.quality ?? 0 });
+    return plan ? { ...assessRoute(this.analysis, plan), path: plan.waypoints } : null;
+  }
+
+  /**
+   * From the motor pool, where the machines are kept, to (x, z), for every
+   * platform: the route a mission planned on the console to this point would
+   * take, under the ground as it is now. Null for a platform with no route.
+   * Cached per point and regime: the card panel repaints on a timer.
+   */
+  missionRoutesTo(x, z) {
+    const depot = this.analysis?.places.find((p) => p.role === 'motor-pool');
+    if (!depot) return null;
+    const k = `${Math.round(x)},${Math.round(z)},${this.mobilityKey}`;
+    this._routesTo ??= new Map();
+    if (this._routesTo.has(k)) return this._routesTo.get(k);
+    if (this._routesTo.size > 64) this._routesTo.clear();
+    const out = { from: depot.id, regime: this.mobilityKey, routes: {} };
+    for (const id of Object.keys(PLATFORMS)) {
+      const r = this.missionRoute(id, depot, { x, z });
+      if (r) delete r.path;
+      out.routes[id] = r;
+    }
+    this._routesTo.set(k, out);
+    return out;
+  }
+
+  /**
+   * Draw the shown platform's routes from the motor pool to every named place,
+   * with ETA, energy and road share at each destination. Solved one route a
+   * frame (`_stepRouteJob`), so a mobility layer in a headset does not stall.
+   */
+  async _showRoutes(platform) {
+    const tag = `${platform}|${this.mobilityKey}`;
+    if (this._routeTag === tag && this._routeGroup) {
+      this._routeGroup.visible = true;
+      return;
+    }
+    this._routeTag = tag;
+    if (this._routeGroup) {
+      this.root.remove(this._routeGroup);
+      this._routeGroup.traverse((o) => {
+        o.geometry?.dispose?.();
+        o.material?.map?.dispose?.();
+        o.material?.dispose?.();
+      });
+    }
+    const g = new THREE.Group();
+    g.name = 'mission_routes';
+    this._routeGroup = g;
+    this.root.add(g);
+    const { makeLabel } = await import('./materials.js');
+    if (this._routeTag !== tag) return;
+    const depot = this.analysis.places.find((p) => p.role === 'motor-pool');
+    if (!depot) return;
+    const todo = this.analysis.places.filter((p) => p !== depot);
+    this.routeSummary = { platform, regime: this.mobilityKey, from: depot.id, routes: {} };
+    this._routeJob = { tag, platform, depot, todo, makeLabel, group: g, built: false };
+  }
+
+  /** One step of the route overlay: the graph first, then one route a frame. */
+  _stepRouteJob() {
+    const j = this._routeJob;
+    if (!j || j.tag !== this._routeTag) {
+      this._routeJob = null;
+      return;
+    }
+    if (!j.built) {
+      this.routeGraph(j.platform);
+      j.built = true;
+      return;
+    }
+    const p = j.todo.shift();
+    if (!p) {
+      this._routeJob = null;
+      return;
+    }
+    const r = this.missionRoute(j.platform, j.depot, p);
+    this.routeSummary.routes[p.id] = r && { ...r, path: undefined };
+    const color = ROUTE_RGB[j.platform] ?? '#ffffff';
+    const y = this.groundY(p.x, p.z);
+    if (r) {
+      // A strip on the ground, not a line: a GL line is one pixel wide at any range.
+      const strip = new THREE.Mesh(
+        ribbonGeometry(chaikin(chaikin(r.path)), 1.2, 0, (x, z) => this.groundY(x, z) + 0.3),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 }),
+      );
+      strip.renderOrder = 3;
+      strip.userData.route = p.id;
+      j.group.add(strip);
+    }
+    const text = r ? `${Math.floor(r.eta_s / 60)}분 ${r.eta_s % 60}초 · ${r.wh} Wh` : '경로 없음';
+    const sub = r ? `${PLATFORMS[j.platform].ko} · ${Math.round(r.distance_m)} m · 도로 ${r.road_pct}% · 통신 최저 ${r.worst_link}` : `${PLATFORMS[j.platform].ko} · ${this.mobilityKey}`;
+    const lbl = j.makeLabel(text, { width: 5.2, height: 1.25, color: '#e6edf4', sub, accent: color, bg: 'rgba(13,19,25,0.85)', px: 200 });
+    lbl.position.set(p.x, y + 4.2, p.z);
+    lbl.userData.routeLabel = p.id;
+    lbl.userData.billboard = true;
+    j.group.add(lbl);
+  }
+
   async _showPlaces() {
     if (this._layerGroup) {
       this._layerGroup.visible = true;
@@ -1661,12 +1804,14 @@ export class TerrainSite {
       p.needsUpdate = true;
     }
     if (this._layerJob) this._stepLayerJob(this.engine?.mode === 'xr' ? 1.5 : 3);
-    if (this._layerGroup?.visible) {
-      // Place labels turn to the reader about the vertical, like a sign would.
-      for (const o of this._layerGroup.children) {
-        if (o.userData.billboard) o.rotation.y = Math.atan2(head.x - o.position.x, head.z - o.position.z);
-      }
-    }
+    else if (this._routeJob) this._stepRouteJob();
+    // Labels turn to the reader about the vertical, like a sign would: the
+    // places and the route ETAs.
+    const face = (o) => {
+      if (o.userData.billboard) o.rotation.y = Math.atan2(head.x - o.position.x, head.z - o.position.z);
+    };
+    if (this._layerGroup?.visible) this._layerGroup.children.forEach(face);
+    if (this._routeGroup?.visible) this._routeGroup.children.forEach(face);
     this.windTime.value += dt;
     this.elapsed += dt;
     this._lodT += dt;
