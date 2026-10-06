@@ -74,6 +74,7 @@ import { EnergyMeter, agedPackHealth } from './world/Energy.js';
 import { LocalizationTracker, tractionDemand, SOURCE_KO } from './world/Localization.js';
 import { CasualtyDrill, casualtyBanner } from './world/Casualty.js';
 import { SafetyMonitor, zonesInFrame } from './world/Safety.js';
+import { Profiler } from './core/Profiler.js';
 import { createPerceptionFrame, stepPerception, observeActors, trackEdges, TRACK_STATE_CODES, STREAM_STATUS_CODES } from './viz/Perception.js';
 import { lineOfSight, VISUAL_FOLIAGE_OPAQUE_M } from './world/FieldAnalysis.js';
 import { ribbonGeometry } from './world/Wayfinding.js';
@@ -2953,6 +2954,9 @@ let stepKey = '';
 let stepT0 = 0;
 let stepNudged = false;
 
+// `?prof=1`: per-section CPU time of the update below (`AAF.prof.report()`).
+const prof = new URLSearchParams(location.search).get('prof') === '1' ? new Profiler() : null;
+const P = prof ? (name, fn) => prof.time(name, fn) : (name, fn) => fn();
 engine.add((dt, t) => {
   if (engine.mode === 'xr') {
     xrLocomotion(dt);
@@ -3078,11 +3082,11 @@ engine.add((dt, t) => {
   world.update(dt);
   tasks.update(dt);
   scenarioDirector.update(dt, tasks);
-  logger.update(dt);
+  P('logger', () => logger.update(dt));
   factory.update(dt, t);
   factory.followShadow(engine.headPosition(_head));
   atmosphere.update(dt);
-  site?.update?.(dt, _head);
+  P('site', () => site?.update?.(dt, _head));
   contactShadows?.update(site ? site.spec.floorY ?? 0 : 0, terrain ? groundAt : null);
   capture.update(dt);
   scope.update(dt);
@@ -3150,17 +3154,17 @@ engine.add((dt, t) => {
   } else stepCard.set(null);
   stepCard.update(dt);
   multicam.update(dt);
-  if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) synthetic.update(dt, logger);
-  updateContact(dt);
+  if (synthetic && (engine.mode !== 'xr' || synthetic.allowXR)) P('synthetic', () => synthetic.update(dt, logger));
+  P('contact', () => updateContact(dt));
   demo?.update(dt);
   twin?.update(dt);
   // Who gave way to whom among the actors goes into the episode stream.
-  if (actors) for (const ev of actors.update(dt)) logger.event('deconflict', ev);
-  updateCasualty(dt);
-  updateSafety();
-  updatePerception(dt);
-  updateProximity(dt);
-  updateEnergy(dt);
+  if (actors) P('actors', () => { for (const ev of actors.update(dt)) logger.event('deconflict', ev); });
+  P('casualty+charge', () => updateCasualty(dt));
+  P('safety', () => updateSafety());
+  P('perception', () => updatePerception(dt));
+  P('proximity', () => updateProximity(dt));
+  P('energy+localization', () => updateEnergy(dt));
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
     ...logger.totals,
@@ -3747,7 +3751,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, perception: () => perception, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, perception: () => perception, prof, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,
