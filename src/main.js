@@ -71,6 +71,8 @@ import { ProximityMonitor, LEVEL_KO } from './world/Proximity.js';
 import { EnergyMeter, agedPackHealth } from './world/Energy.js';
 import { LocalizationTracker, tractionDemand, SOURCE_KO } from './world/Localization.js';
 import { CasualtyDrill, casualtyBanner } from './world/Casualty.js';
+import { SafetyMonitor, zonesInFrame } from './world/Safety.js';
+import { ribbonGeometry } from './world/Wayfinding.js';
 import { makeLabel } from './world/materials.js';
 import { deriveChargingStations, energyFieldTo, ChargeController } from './world/Charging.js';
 import { DemoTour } from './ui/DemoTour.js';
@@ -1055,6 +1057,65 @@ function updateCasualty(dt) {
   const changed = casualty.step(casualtyClockMs);
   if (changed) casualtyRecord('arrive', changed);
 }
+/*
+ * The safety envelope (`world/Safety.js`, the twin's safety-envelope): the
+ * training area's authored keep-out zones painted on the ground, the
+ * conditions true at the operator's robot each frame, logged as edges, and a
+ * latched emergency stop the panel engages and releases. Nothing here stops
+ * the operator's own legs -- the posture is recorded and shown, not enforced.
+ */
+const safety = terrain?.analysis ? new SafetyMonitor(zonesInFrame(terrain.field.bounds)) : null;
+if (safety) {
+  logger.safetyAt = () => safety.codes();
+  const g = new THREE.Group();
+  g.name = 'keepout_zones';
+  const COL = { NO_GO: 0xff4d5e, CAUTION: 0xffb547, GEOFENCE: 0x4cc3ff };
+  for (const z of safety.zones.filter((q) => q.active)) {
+    const ring = [];
+    for (let i = 0; i <= 96; i++) ring.push([z.x + Math.cos((i / 96) * Math.PI * 2) * z.r, z.z + Math.sin((i / 96) * Math.PI * 2) * z.r]);
+    const strip = new THREE.Mesh(
+      ribbonGeometry(ring, z.kind === 'GEOFENCE' ? 0.5 : 0.8, 0, (x, zz) => terrain.groundY(x, zz) + 0.2),
+      new THREE.MeshBasicMaterial({ color: COL[z.kind], transparent: true, opacity: z.kind === 'GEOFENCE' ? 0.45 : 0.7, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 }),
+    );
+    strip.userData.zone = z.id;
+    g.add(strip);
+    if (z.kind === 'GEOFENCE') continue;
+    const lbl = makeLabel(`⚠ ${z.korean}`, { width: 3.6, height: 0.9, color: '#ffffff', sub: `${z.label} · ${z.kind === 'NO_GO' ? '접근금지' : '주의'} · 반경 ${Math.round(z.r)} m`, bg: z.kind === 'NO_GO' ? 'rgba(160,25,35,0.9)' : 'rgba(150,95,10,0.9)', px: 180 });
+    lbl.position.set(z.x, terrain.groundY(z.x, z.z) + 3.2, z.z);
+    lbl.userData.billboard = true;
+    lbl.userData.zone = z.id;
+    g.add(lbl);
+    (terrain.billboards ??= new Set()).add(lbl);
+  }
+  engine.scene.add(g);
+}
+function updateSafety() {
+  if (!safety) return;
+  const h = engine.headPosition(new THREE.Vector3());
+  const px = proximity?.nearest;
+  const link = terrain.ewAt(h.x, h.z)?.effective ?? terrain.analysis.linkToRelay(h.x, h.z)?.quality ?? 100;
+  const d = safety.step({ x: h.x, z: h.z, speedMps: energy?._v ?? 0, obstacleDistanceM: px ? px.clearance : Infinity, obstacleSource: px ? ACTOR_KINDS[px.kind]?.ko ?? px.kind : '', linkQuality: link });
+  for (const c of d.raised) {
+    logger.event('safety', { edge: 'RAISED', code: c.code, severity: c.severity, ko: c.korean, detail: c.detail, zone: c.zone ?? null, posture: safety.posture.level });
+    if (c.severity === 'CRITICAL' && c.code !== 'E_STOP') hud.toast(`안전 · ${c.korean}`, 'warn', c.detail);
+  }
+  for (const k of d.cleared) logger.event('safety', { edge: 'CLEARED', key: k, posture: safety.posture.level });
+}
+/** The panel's stop: engage, or release when nothing critical is still true. */
+function safetyStop() {
+  if (!safety) return false;
+  if (!safety.estop.engaged) {
+    safety.engage('운용자 비상 정지');
+    updateSafety();
+    hud.toast('비상 정지', 'warn', '해제 전까지 모든 기동 명령이 차단됩니다 · 다시 누르면 해제');
+    return true;
+  }
+  const r = safety.release();
+  updateSafety();
+  logger.event('safety', { edge: r.cleared ? 'ESTOP_RELEASED' : 'ESTOP_REFUSED', reason: r.reason });
+  hud.toast(r.cleared ? '비상 정지 해제' : '비상 정지 해제 불가', r.cleared ? 'ok' : 'warn', r.reason);
+  return true;
+}
 let contactClockMs = 0;
 let contactBeacon = null;
 const contactLink = () => {
@@ -1419,6 +1480,8 @@ conditionsPanel = new ConditionsPanel({
     return true;
   },
   getEw: () => (terrain ? { active: terrain.ewActive, level: terrain.ewLevel } : null),
+  getSafety: () => (safety ? { level: safety.posture.level, ko: safety.posture.korean, stopped: safety.estop.engaged } : null),
+  safetyStop,
   getCasualty: () => (casualty ? { state: casualty.event?.state ?? null, name: casualty.event?.site.name ?? null, responder: casualty.event?.responderName ?? null } : null),
   casualtyAction,
   setEw: (level) => (terrain ? (terrain.setJammer(level), true) : false),
@@ -3013,6 +3076,7 @@ engine.add((dt, t) => {
   // Who gave way to whom among the actors goes into the episode stream.
   if (actors) for (const ev of actors.update(dt)) logger.event('deconflict', ev);
   updateCasualty(dt);
+  updateSafety();
   updateProximity(dt);
   updateEnergy(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
@@ -3601,7 +3665,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

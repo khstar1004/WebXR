@@ -353,6 +353,33 @@ export async function run() {
   check('every episode arms a lost-comms contingency at the start', eps.every((e) => e.events.some((v) => v.e === 'contingency_armed' && v.d.action)), eps[0]?.events.find((v) => v.e === 'contingency_armed')?.d.ko);
   const envFrames = eps.flatMap((e) => e.frames).filter((f) => f.env?.visibility_m);
   check('every field frame carries synchronized conditions', envFrames.length === eps.reduce((n, e) => n + e.frames.length, 0), `${envFrames.length} frames`);
+  // The safety envelope: zones on the ground, posture in every frame, edges in the stream.
+  {
+    const SF = A.safety;
+    const drawn = A.engine.scene.getObjectByName('keepout_zones');
+    check('the authored keep-out zones are painted on the field', !!SF && drawn?.children.filter((o) => o.userData.zone).length === 6 && SF.zones.filter((z) => z.active).length === 3);
+    const fire = SF.zones.find((z) => z.id === 'live-fire');
+    const seen = [];
+    const off = A.logger.onEvent((name, d) => {
+      if (name === 'safety') seen.push(d);
+    });
+    A.desktop.freeMove = true;
+    A.desktop.teleport(fire.x, fire.z, fire.x + 5, fire.z);
+    h.tick(10);
+    const inside = A.logger.safetyAt();
+    A.desktop.teleport(fire.x + fire.r + 6, fire.z, fire.x, fire.z);
+    h.tick(10);
+    off?.();
+    A.desktop.freeMove = false;
+    check('stepping into the live-fire lane is logged once in, once out, and the frame says unsafe', seen.some((e) => e.edge === 'RAISED' && e.code === 'KEEPOUT_BREACH' && e.zone === 'live-fire') && seen.some((e) => e.edge === 'CLEARED' && e.key === 'KEEPOUT_BREACH:live-fire') && inside[0] === 2 && inside[3] < 0, JSON.stringify(inside));
+    conditionPanel.onSelect('safety:stop');
+    h.tick(2);
+    const stopped = A.logger.safetyAt()[0];
+    conditionPanel.onSelect('safety:stop');
+    h.tick(2);
+    check('the panel stop latches the posture to STOPPED and releases it', stopped === 3 && A.logger.safetyAt()[0] !== 3 && SF.estop.count >= 1, `${stopped} -> ${A.logger.safetyAt()[0]}`);
+  }
+
   // A climb is slower than the flat: the same stick push covers less ground uphill.
   {
     const { slopeFactor } = await import('/src/core/DesktopControls.js');

@@ -9,7 +9,7 @@ import { C, rgba } from '../ui2d.js';
  * Short incidents are bounded and restore the operator's previous baseline.
  */
 export class ConditionsPanel extends Panel3D {
-  constructor({ get, setPreset, adjust, trigger, clear, getScenario, selectScenario, acknowledgeScenario, getSun, setClock, getLayer, setLayer, getEw, setEw, getCasualty, casualtyAction, available = true }) {
+  constructor({ get, setPreset, adjust, trigger, clear, getScenario, selectScenario, acknowledgeScenario, getSun, setClock, getLayer, setLayer, getEw, setEw, getCasualty, casualtyAction, getSafety, safetyStop, available = true }) {
     super({
       id: 'conditions',
       title: '환경 · 시정 통제',
@@ -37,6 +37,8 @@ export class ConditionsPanel extends Panel3D {
     this.setEw = setEw;
     this.getCasualty = getCasualty;
     this.casualtyAction = casualtyAction;
+    this.getSafety = getSafety;
+    this.safetyStop = safetyStop;
     this.available = available;
     this._t = 0;
   }
@@ -189,10 +191,17 @@ export class ConditionsPanel extends Panel3D {
       // The KASROS casualty drill shares the row: one button that reports,
       // authorises and stands down in turn.
       const cas = this.getCasualty?.();
-      const ew2 = cas ? (w - gap) / 2 : w;
+      const saf = this.getSafety?.();
+      const cols = 1 + (cas ? 1 : 0) + (saf ? 1 : 0);
+      const ew2 = (w - gap * (cols - 1)) / cols;
       d.btn('ew:toggle', x, y, ew2, 46, `전자전 훈련 · ${lv} (EW DRILL)`, {
         kind: ew.active ? 'primary' : 'ghost', color: C.bad, size: 15,
       });
+      if (saf) {
+        d.btn('safety:stop', x + (ew2 + gap) * (cols - 1), y, ew2, 46, saf.stopped ? '비상 정지 해제' : `비상 정지 · ${saf.ko}`, {
+          kind: saf.stopped ? 'primary' : 'ghost', color: C.bad, size: 15,
+        });
+      }
       if (cas) {
         const label = !cas.state ? '사상자 발생 · KASROS' : cas.state === 'ASSIGNED' ? `출동 승인 · ${cas.responder ?? '자산 없음'}` : cas.state === 'ONSCENE' ? '인계 완료 · 상황 종료' : `수송 중 · ${cas.name} · 종료`;
         d.btn('casualty:act', x + ew2 + gap, y, ew2, 46, label, {
@@ -240,6 +249,7 @@ export class ConditionsPanel extends Panel3D {
     if (m) return !!this.setPreset?.(m[1]);
     m = /^scenario:(\w+)$/.exec(id);
     if (m) return m[1] === 'ack' ? !!this.acknowledgeScenario?.() : !!this.selectScenario?.(m[1]);
+    if (id === 'safety:stop') return !!this.safetyStop?.();
     if (id === 'casualty:act') return !!this.casualtyAction?.();
     if (id === 'ew:toggle') return !!this.setEw?.(((this.getEw?.()?.level || 0) + 1) % 3);
     m = /^clock:(\d+)$/.exec(id);

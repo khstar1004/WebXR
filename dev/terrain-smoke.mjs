@@ -1026,6 +1026,42 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('...and discharging it drains the gauge faster, and wears it', 100 - mOld.socPct > 100 - mFresh.socPct && mFresh.health.ampereHourThroughput > 0 && mFresh.health.healthFraction < 1, `${(100 - mFresh.socPct).toFixed(3)} vs ${(100 - mOld.socPct).toFixed(3)} %p`);
 }
 
+/* ---- safety envelope: the twin's keep-out set and its latch ------------- */
+{
+  const Sf = await import('../src/world/Safety.js');
+  const zones = Sf.zonesInFrame(meta.bounds);
+  // The twin's placement bundle records a rock at x 404.78, z 7.891 as 7.4921 / 49.7405 %.
+  const pct = { left: ((404.78 - meta.bounds.minX) / (meta.bounds.maxX - meta.bounds.minX)) * 100, top: ((7.891 - meta.bounds.minZ) / (meta.bounds.maxZ - meta.bounds.minZ)) * 100 };
+  check("the console's map percent is this block's percent, so the zones land unmoved", Math.abs(pct.left - 7.4921) < 0.002 && Math.abs(pct.top - 49.7405) < 0.002, `${pct.left.toFixed(4)} / ${pct.top.toFixed(4)}`);
+  const live = zones.filter((z) => z.active);
+  check('the authored hazards are live; the AO circle that cuts the bays is carried but off', live.map((z) => z.id).join(',') === 'eod-hazard,live-fire,river-bank' && zones.find((z) => z.kind === 'GEOFENCE').active === false);
+  const pts = [...spec.stations.map((s) => [s.x, s.z]), spec.spawn];
+  check('no bay and not the spawn stands in a keep-out zone', pts.every(([x, z]) => !Sf.evaluateZones(zones, { x, z }).some((b) => b.inside)));
+  const fire = zones.find((z) => z.id === 'live-fire');
+  const m = new Sf.SafetyMonitor(zones);
+  const at = (x, z, extra = {}) => m.step({ x, z, speedMps: 1, obstacleDistanceM: Infinity, linkQuality: 90, ...extra });
+  const e0 = at(fire.x + fire.r + 5, fire.z);
+  const e1 = at(fire.x, fire.z);
+  const e2 = at(fire.x, fire.z);
+  const e3 = at(fire.x + fire.r + 5, fire.z);
+  check('walking into the live-fire lane raises a critical breach once, and clears it once', !e0.raised.length && e1.raised.length === 1 && e1.raised[0].code === 'KEEPOUT_BREACH' && e1.raised[0].severity === 'CRITICAL' && !e2.raised.length && e3.cleared[0] === 'KEEPOUT_BREACH:live-fire', `${e1.raised[0]?.detail}`);
+  const river = zones.find((z) => z.id === 'river-bank');
+  at(river.x, river.z);
+  check('the river bank is a caution, not a stop', m.posture.level === 'CAUTION' && !m.posture.motionInhibited);
+  at(fire.x + fire.r + 5, fire.z, { linkQuality: 10 });
+  check('a lost link is critical: motion inhibited', m.posture.level === 'UNSAFE' && m.conditions.some((c) => c.code === 'LINK_LOSS'));
+  at(fire.x + fire.r + 5, fire.z, { obstacleDistanceM: 1.5 });
+  check('a moving robot 1.5 m from an actor is on collision course; 0.4 m is contact', m.conditions.some((c) => c.code === 'COLLISION_IMMINENT') && (at(fire.x + fire.r + 5, fire.z, { obstacleDistanceM: 0.4 }), m.conditions.some((c) => c.code === 'COLLISION')));
+  at(fire.x, fire.z);
+  m.engage();
+  at(fire.x, fire.z);
+  const refused = m.release();
+  at(fire.x + fire.r + 5, fire.z);
+  const ok = m.release();
+  at(fire.x + fire.r + 5, fire.z);
+  check('the stop is latched: it will not release into a live hazard, and does once clear', m.estop.engaged === false && refused.cleared === false && /접근금지구역/.test(refused.reason) && ok.cleared && m.posture.level === 'SAFE' && m.codes()[4] === 1, refused.reason);
+}
+
 /* ---- detections: the twin's projection, against a known camera --------- */
 {
   const THREE = await import('three');

@@ -62,6 +62,8 @@ export class ActionLogger {
     this.casualtyAt = null;
     /** () => [patrol robot charge session 0 none / 1 en route / 2 queued / 3 charging / 4 returning, its charge % x10, pack temp C x10]. */
     this.chargeAt = null;
+    /** () => [safety posture 0 SAFE / 1 CAUTION / 2 UNSAFE / 3 STOPPED, critical count, warning count, nearest keep-out margin m x10, e-stops so far] (`Safety.js`). */
+    this.safetyAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -381,6 +383,8 @@ export class ActionLogger {
     }
     // The patrol robot's battery and whether it is off charging.
     if (this.chargeAt) frame.ch = this.chargeAt();
+    // Where the robot stands against the training area's safety envelope.
+    if (this.safetyAt) frame.sf = this.safetyAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }
