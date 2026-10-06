@@ -51,7 +51,7 @@ export async function run() {
 
   // The twin's analysis, painted into the ground shader: every layer must
   // compile and the overlay must reach the shader as a texture.
-  check('the field analysis was built on the levelled ground', !!T.analysis && T.analysis.places.length === 6 && A.factory.stations.every((s) => T.fieldAt(s.position.x, s.position.z)?.length === 11));
+  check('the field analysis was built on the levelled ground', !!T.analysis && T.analysis.places.length === 6 && A.factory.stations.every((s) => T.fieldAt(s.position.x, s.position.z)?.length === 15));
   const shown = [];
   for (let i = 0; i < 7; i++) {
     const layer = T.cycleLayer();
@@ -298,7 +298,7 @@ export async function run() {
   check('every gate logged slope and surface', gates.length === 4 && gates.every((g) => typeof g.d.slope_deg === 'number' && g.d.surface));
   const gFrames = haul?.frames.filter((f) => Array.isArray(f.g) && f.g.length === 3) || [];
   check('every frame carries the ground under the head', haul && gFrames.length === haul.frames.length && gFrames.some((f) => f.g[1] > 0), `${gFrames.length}/${haul?.frames.length}`);
-  const mFrames = haul?.frames.filter((f) => Array.isArray(f.m) && f.m.length === 11 && f.m.slice(0, 4).every((c) => c >= 0 && c <= 2) && f.m[4] >= 0 && f.m[5] >= 0 && f.m[5] <= 4) || [];
+  const mFrames = haul?.frames.filter((f) => Array.isArray(f.m) && f.m.length === 15 && f.m.slice(0, 4).every((c) => c >= 0 && c <= 2) && f.m[4] >= 0 && f.m[5] >= 0 && f.m[5] <= 4) || [];
   check('every frame carries mobility per platform and the relay link', haul && mFrames.length === haul.frames.length, `${mFrames.length}/${haul?.frames.length} · ${JSON.stringify(haul?.frames[0]?.m)}`);
   check('the card carries the twin analysis', !!shell?.card?.context.terrain.analysis?.link && !!shell.card.context.terrain.analysis.place && !!shell.card.context.terrain.analysis.gnss?.fix, shell?.card?.context.terrain.analysis?.gnss?.fix);
   const radio = eps.find((e) => e.task === 'f03_radio');

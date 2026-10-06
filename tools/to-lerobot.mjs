@@ -229,7 +229,7 @@ const MOB = ['humanoid', 'quadruped', 'ugv', 'tracked'];
 const ENV_KEYS = ['visibility_m', 'fog', 'rain', 'dust', 'wind', 'wet', 'light', 'sun_alt_deg', 'sun_az_deg', 'lux', 'leaf_on', 'temperature_c'];
 if (FIELD) {
   header.push('observation.terrain.elevation_m', 'observation.terrain.slope_deg', 'observation.terrain.surface');
-  header.push(...MOB.map((m) => `observation.field.mobility_${m}`), 'observation.field.relay_link', 'observation.field.gnss_fix', 'observation.field.gnss_hdop', 'observation.field.gnss_sats', 'observation.field.ew_noise_rise_db', 'observation.field.link_cause', 'observation.field.link_effective', 'observation.field.contact_state', 'observation.field.contingency', 'observation.field.commands_delivered', 'observation.field.proximity_level', 'observation.field.proximity_kind', 'observation.field.proximity_clearance_m', 'observation.field.proximity_ttc_s');
+  header.push(...MOB.map((m) => `observation.field.mobility_${m}`), 'observation.field.relay_link', 'observation.field.gnss_fix', 'observation.field.gnss_hdop', 'observation.field.gnss_sats', 'observation.field.ew_noise_rise_db', 'observation.field.link_cause', 'observation.field.link_effective', 'observation.field.contact_state', 'observation.field.contingency', 'observation.field.commands_delivered', 'observation.field.proximity_level', 'observation.field.proximity_kind', 'observation.field.proximity_clearance_m', 'observation.field.proximity_ttc_s', ...MOB.map((m) => `observation.field.trav_${m}`));
   header.push(...ENV_KEYS.map((k) => `observation.env.${k}`));
 }
 const fieldCells = (f) => {
@@ -252,6 +252,7 @@ const fieldCells = (f) => {
     f.px && f.px[1] >= 0 ? f.px[1] : '',
     f.px && f.px[2] >= 0 ? f.px[2] / 100 : '',
     f.px && f.px[3] >= 0 ? f.px[3] / 10 : '',
+    ...MOB.map((_, i) => (m[11 + i] === undefined ? '' : m[11 + i] / 100)),
     ...ENV_KEYS.map((k) => (typeof e[k] === 'number' ? e[k] : '')),
   ];
 };
@@ -408,9 +409,9 @@ const info = {
           },
           'observation.field': {
             dtype: 'float32',
-            shape: [18],
-            names: [...MOB.map((m) => `mobility_${m}`), 'relay_link', 'gnss_fix', 'gnss_hdop', 'gnss_sats', 'ew_noise_rise_db', 'link_cause', 'link_effective', 'contact_state', 'contingency', 'commands_delivered', 'proximity_level', 'proximity_kind', 'proximity_clearance_m', 'proximity_ttc_s'],
-            note: 'The twin analysis at the head: mobility 0 GO / 1 SLOW-GO / 2 NO-GO; relay link 0..100; GNSS fix 0 none..4 RTK fixed; EW noise rise dB and link cause (0 nominal, 1 terrain mask, 2 jammed, 3 equipment; blank when no drill) with the effective link; lost comms: contact 0 in contact / 1 degraded / 2 autonomous / 3 uncommanded, contingency 0 continue-then-hold / 1 return to contact / 2 move to relay / 3 hold, commands_delivered 0 while out of contact -- train on those frames knowing the robot never received them; proximity to the nearest moving actor: level 0 clear..4 contact, kind 0 quadruped / 1 vehicle / 2 person, clearance m, TTC s (blank when not closing) -- filter or penalise level >= 3; blank where the recording predates it.',
+            shape: [22],
+            names: [...MOB.map((m) => `mobility_${m}`), 'relay_link', 'gnss_fix', 'gnss_hdop', 'gnss_sats', 'ew_noise_rise_db', 'link_cause', 'link_effective', 'contact_state', 'contingency', 'commands_delivered', 'proximity_level', 'proximity_kind', 'proximity_clearance_m', 'proximity_ttc_s', ...MOB.map((m) => `trav_${m}`)],
+            note: 'The twin analysis at the head: mobility 0 GO / 1 SLOW-GO / 2 NO-GO; relay link 0..100; GNSS fix 0 none..4 RTK fixed; EW noise rise dB and link cause (0 nominal, 1 terrain mask, 2 jammed, 3 equipment; blank when no drill) with the effective link; lost comms: contact 0 in contact / 1 degraded / 2 autonomous / 3 uncommanded, contingency 0 continue-then-hold / 1 return to contact / 2 move to relay / 3 hold, commands_delivered 0 while out of contact -- train on those frames knowing the robot never received them; proximity to the nearest moving actor: level 0 clear..4 contact, kind 0 quadruped / 1 vehicle / 2 person, clearance m, TTC s (blank when not closing) -- filter or penalise level >= 3; footprint traversability 0..1 per platform (slope, step and roughness filters, ETH traversability_estimation via the twin), 0 where the platform cannot stand; blank where the recording predates it.',
           },
           'observation.env': { dtype: 'float32', shape: [ENV_KEYS.length], names: ENV_KEYS },
         }

@@ -106,6 +106,163 @@ export function roughnessAt(field, x, z) {
   return Math.sqrt(sum / 8);
 }
 
+/* ================================================================== */
+/* traversability                                                      */
+/* ================================================================== */
+
+/**
+ * Footprint-scale filters, the twin's `app/terrain-traversability.ts`: slope,
+ * step height and roughness, each scored 1 (flat) .. 0 (at its critical
+ * value) and averaged with equal weights -- the structure of ETH/ANYbotics
+ * `traversability_estimation` (Wermelinger, Fankhauser et al., IROS 2016).
+ *
+ * Two things differ from the twin, both because this field is in true metres
+ * on a 0.38 m posting where the twin's is a 5.7 m posting of a 15x scaled AO:
+ *  - the critical values are the machine's, not the twin's (wheeled step
+ *    0.9 m over a 12 m footprint). Step is what each platform can climb: a G1
+ *    humanoid's stair rise, Spot/ANYmal's ~30 cm, a 6x6 wheeled UGV's ~20 cm wheel
+ *    radius, a tracked UGV's ~40 cm. Roughness tolerance is half the step, so
+ *    a clean break trips the step filter first and roughness is left to
+ *    ground that is broken everywhere. The slope filter uses the platform's
+ *    router limit (`maxGrade`), so it agrees with the mobility GRADE NO-GO.
+ *  - step is measured the way the reference measures it, on a small window,
+ *    and not as the twin's residual after a plane fit: at this posting there
+ *    is a small window to use, and the plane fit absorbs part of a break as
+ *    slope (a 30 cm curb read 18 cm).
+ */
+export const TRAVERSABILITY = {
+  HUMANOID: { footprintRadiusM: 0.4, criticalStepM: 0.25, criticalRoughnessM: 0.125 },
+  QUADRUPED: { footprintRadiusM: 0.55, criticalStepM: 0.3, criticalRoughnessM: 0.15 },
+  UGV: { footprintRadiusM: 0.7, criticalStepM: 0.2, criticalRoughnessM: 0.1 },
+  TRACKED: { footprintRadiusM: 0.9, criticalStepM: 0.4, criticalRoughnessM: 0.2 },
+};
+export const TRAV_LIMITS = ['slope', 'step', 'roughness'];
+export const TRAV_LIMIT_KO = { slope: '경사', step: '단차', roughness: '거칠기' };
+
+/** The eight ring offsets the footprint is sampled on; symmetric, so the plane fit separates. */
+const RING = [
+  [1, 0], [-1, 0], [0, 1], [0, -1],
+  [0.7071, 0.7071], [-0.7071, 0.7071], [0.7071, -0.7071], [-0.7071, -0.7071],
+];
+
+/** The four grid lines through a node the step stencil runs along, in cells. */
+const LINES = [[1, 0], [0, 1], [1, 1], [1, -1]];
+const _line = new Float64Array(33);
+
+const filterScore = (v, critical) => (critical > 0 ? clamp(1 - v / critical, 0, 1) : 0);
+
+/**
+ * Slope, step and roughness under a platform's footprint at (x, z).
+ *
+ * Slope and roughness come from the least-squares plane through a ring at the
+ * footprint radius: its gradient, and the RMS of what it does not explain.
+ *
+ * Step is the largest second difference, h(t + 2d) - 2h(t + d) + h(t), along
+ * the four grid lines (two axes, two diagonals) through the grid node nearest
+ * the centre, every phase t from -2d to 0: zero on any plane whatever its
+ * grade, and the full height of a break between two nodes. The stencil sits
+ * on the nodes because the field is bilinear between them -- a break is drawn
+ * across one cell, and a stencil off the nodes straddles it and reads a
+ * fraction of it. `d` is half the footprint rounded to whole cells, at least
+ * one; a rise spread wider than that is a ramp, and the slope filter's. A
+ * crease (a crest, a ditch bottom) reads as its change of grade times `d`,
+ * the approach angle a vehicle meets there anyway.
+ *
+ * A footprint that would hang off the field is moved in until it fits: past
+ * the edge the sampler clamps to a flat apron, and that kink is not ground.
+ */
+export function traversabilityAt(field, x, z, platform) {
+  const p = typeof platform === 'string' ? PLATFORMS[platform] : platform;
+  const t = TRAVERSABILITY[p.id];
+  const R = t.footprintRadiusM;
+  const cell = field.cell || R / 2;
+  const n = Math.min(8, Math.max(1, Math.round(R / 2 / cell)));
+  const b = field.bounds;
+  if (b) {
+    const m = Math.max(R, 2 * n * cell * Math.SQRT2);
+    x = clamp(x, b.minX + m, b.maxX - m);
+    z = clamp(z, b.minZ + m, b.maxZ - m);
+  }
+  const c = field.groundY(x, z);
+  const e = new Float64Array(8);
+  let gxn = 0;
+  let gzn = 0;
+  for (let k = 0; k < 8; k++) {
+    const [ux, uz] = RING[k];
+    e[k] = field.groundY(x + ux * R, z + uz * R) - c;
+    gxn += ux * e[k];
+    gzn += uz * e[k];
+  }
+  const ox = b ? b.minX : 0;
+  const oz = b ? b.minZ : 0;
+  const nx = ox + Math.round((x - ox) / cell) * cell;
+  const nz = oz + Math.round((z - oz) / cell) * cell;
+  let stepM = 0;
+  for (const [ux, uz] of LINES) {
+    for (let j = 0; j <= 4 * n; j++) _line[j] = field.groundY(nx + ux * (j - 2 * n) * cell, nz + uz * (j - 2 * n) * cell);
+    for (let j = 0; j <= 2 * n; j++) {
+      const kink = Math.abs(_line[j + 2 * n] - 2 * _line[j + n] + _line[j]);
+      if (kink > stepM) stepM = kink;
+    }
+  }
+  // The ring is symmetric about the centre, so sum(ux^2) = sum(uz^2) = 4 and
+  // the cross terms vanish: two independent 1-D fits are the plane.
+  const gx = gxn / (4 * R);
+  const gz = gzn / (4 * R);
+  let sq = 0;
+  for (let k = 0; k < 8; k++) {
+    const r = e[k] - (gx * RING[k][0] + gz * RING[k][1]) * R;
+    sq += r * r;
+  }
+  const slope = Math.hypot(gx, gz);
+  const roughnessM = Math.sqrt(sq / 8);
+  const slopeScore = filterScore(slope, p.maxGrade);
+  const stepScore = filterScore(stepM, t.criticalStepM);
+  const roughnessScore = filterScore(roughnessM, t.criticalRoughnessM);
+  const limiting = slopeScore <= stepScore && slopeScore <= roughnessScore ? 'slope' : stepScore <= roughnessScore ? 'step' : 'roughness';
+  return {
+    slope,
+    stepM,
+    roughnessM,
+    slopeScore,
+    stepScore,
+    roughnessScore,
+    // Equal weights, as the reference configuration ships them.
+    index: (slopeScore + stepScore + roughnessScore) / 3,
+    traversable: slopeScore > 0 && stepScore > 0 && roughnessScore > 0,
+    limiting,
+  };
+}
+
+/**
+ * Traversability along a straight leg: the worst cell says whether the leg is
+ * possible at all, the mean how hard it is. The leg's length is the caller's.
+ */
+export function traversabilityAlong(field, from, to, platform, samples = 24) {
+  const n = Math.max(2, Math.round(samples));
+  let minIndex = 1;
+  let sum = 0;
+  let ok = 0;
+  let limiting = 'slope';
+  let worstAt = 0;
+  let maxSlope = 0;
+  let maxStepM = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    const s = traversabilityAt(field, from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t, platform);
+    sum += s.index;
+    if (s.traversable) ok++;
+    if (s.index < minIndex) {
+      minIndex = s.index;
+      limiting = s.limiting;
+      worstAt = t;
+    }
+    maxSlope = Math.max(maxSlope, s.slope);
+    maxStepM = Math.max(maxStepM, s.stepM);
+  }
+  return { minIndex, meanIndex: sum / n, traversableRatio: ok / n, limiting, worstAt, maxSlope, maxStepM };
+}
+
 /** The power a platform has per unit weight, pinned so road at maxGrade is exactly NO-GO. */
 function powerPerWeight(p) {
   const t = Math.atan(p.maxGrade);
@@ -114,14 +271,20 @@ function powerPerWeight(p) {
 
 /**
  * Speed-made-good for one platform at one point.
+ * A footprint the platform cannot stand on (`trav`, from `traversabilityAt`)
+ * is NO-GO by STEP or ROUGHNESS whatever the grade: a 40 cm break in a road
+ * deck is a gentle grade at the cell size and still a wall to a small wheel.
  * @param {string} surfaceId 'terrain' | 'road' | 'mud' | 'snow' | 'ice'
+ * @param {{stepScore:number, roughnessScore:number}|null} [trav]
  * @returns {{speedMps:number, ratio:number, cls:'GO'|'SLOW_GO'|'NO_GO', limit:string, grade:number, roughnessM:number}}
  */
-export function mobilityAt(field, x, z, platform, surfaceId = 'terrain', grade = gradeAt(field, x, z), roughnessM = roughnessAt(field, x, z)) {
+export function mobilityAt(field, x, z, platform, surfaceId = 'terrain', grade = gradeAt(field, x, z), roughnessM = roughnessAt(field, x, z), trav = null) {
   const p = typeof platform === 'string' ? PLATFORMS[platform] : platform;
   const surf = SURFACES[surfaceId] || SURFACES.terrain;
   const noGo = (limit) => ({ speedMps: 0, ratio: 0, cls: 'NO_GO', limit, grade, roughnessM });
   if (grade > p.maxGrade) return noGo('GRADE');
+  if (trav && trav.stepScore <= 0) return noGo('STEP');
+  if (trav && trav.roughnessScore <= 0) return noGo('ROUGHNESS');
   const theta = Math.atan(grade);
   const required = Math.sin(theta) / Math.max(0.05, Math.cos(theta)) + surf.rollingResistance;
   if (surf.friction * p.traction < required) return noGo('TRACTION');
@@ -428,6 +591,51 @@ export class FieldAnalysis {
   }
 
   /**
+   * One platform's footprint traversability per raster cell: the index
+   * (0..100), the limiting filter (TRAV_LIMITS order) and which filters are
+   * at their critical value (bit 1 step, bit 2 roughness). Ground does not
+   * change with the weather, so this is built once per platform.
+   */
+  traversabilityMap(platformId) {
+    this._trav ??= new Map();
+    if (this._trav.has(platformId)) return this._trav.get(platformId);
+    const { nx, nz, mapCell: s, field: f } = this;
+    const p = PLATFORMS[platformId];
+    const index = new Uint8Array(nx * nz);
+    const limit = new Uint8Array(nx * nz);
+    const blocked = new Uint8Array(nx * nz);
+    let sum = 0;
+    let stepCells = 0;
+    for (let r = 0; r < nz; r++) {
+      for (let c = 0; c < nx; c++) {
+        const i = r * nx + c;
+        const t = traversabilityAt(f, f.bounds.minX + c * s, f.bounds.minZ + r * s, p);
+        index[i] = Math.round(t.index * 100);
+        limit[i] = TRAV_LIMITS.indexOf(t.limiting);
+        blocked[i] = (t.stepScore <= 0 ? 1 : 0) | (t.roughnessScore <= 0 ? 2 : 0);
+        if (blocked[i] & 1) stepCells++;
+        sum += t.index;
+      }
+    }
+    const map = { platform: platformId, nx, nz, cell: s, index, limit, blocked, meanIndex: sum / (nx * nz), stepBlocked: stepCells / (nx * nz) };
+    this._trav.set(platformId, map);
+    return map;
+  }
+
+  /** Every platform's traversability index at a point, 0..100, in PLATFORM_IDS order. */
+  traversabilityIndicesAt(x, z) {
+    const { nx, nz, mapCell: s, field: f } = this;
+    const c = clamp(Math.round((x - f.bounds.minX) / s), 0, nx - 1);
+    const r = clamp(Math.round((z - f.bounds.minZ) / s), 0, nz - 1);
+    return PLATFORM_IDS.map((id) => this.traversabilityMap(id).index[r * nx + c]);
+  }
+
+  /** The full footprint sample, for the panel and the episode card. */
+  traversabilityAt(x, z, platformId) {
+    return traversabilityAt(this.field, x, z, PLATFORMS[platformId]);
+  }
+
+  /**
    * GO / SLOW-GO / NO-GO raster for a platform under the current surface
    * function (so rain's mud shows up). `key` lets the caller invalidate on a
    * weather change without rebuilding the ground raster.
@@ -438,6 +646,7 @@ export class FieldAnalysis {
     const { nx, nz, mapCell: s, field: f } = this;
     const { grade, rough } = this._groundRaster();
     const p = PLATFORMS[platformId];
+    const trav = this.traversabilityMap(platformId);
     const cls = new Uint8Array(nx * nz);
     const ratio = new Uint8Array(nx * nz);
     const counts = [0, 0, 0];
@@ -446,7 +655,8 @@ export class FieldAnalysis {
         const i = r * nx + c;
         const x = f.bounds.minX + c * s;
         const z = f.bounds.minZ + r * s;
-        const m = mobilityAt(f, x, z, p, this.surfaceAt(x, z), grade[i], rough[i]);
+        const b = trav.blocked[i];
+        const m = mobilityAt(f, x, z, p, this.surfaceAt(x, z), grade[i], rough[i], b ? { stepScore: b & 1 ? 0 : 1, roughnessScore: b & 2 ? 0 : 1 } : null);
         cls[i] = MOBILITY_CODES[m.cls];
         ratio[i] = Math.round(m.ratio * 100);
         counts[cls[i]]++;
@@ -494,7 +704,8 @@ export class FieldAnalysis {
 
   /** Full mobility sample for the panel and the episode card. */
   mobilityAt(x, z, platformId) {
-    return mobilityAt(this.field, x, z, PLATFORMS[platformId], this.surfaceAt(x, z));
+    const f = this.field;
+    return mobilityAt(f, x, z, PLATFORMS[platformId], this.surfaceAt(x, z), gradeAt(f, x, z), roughnessAt(f, x, z), traversabilityAt(f, x, z, PLATFORMS[platformId]));
   }
 
   /** A handset at (x, z) to the relay mast. Cached on a 2 m grid. */

@@ -72,7 +72,8 @@ export function analysisLine(a) {
   if (!a) return null;
   const K = { GO: 'GO', SLOW_GO: 'SLOW', NO_GO: 'NO-GO' };
   const mob = Object.entries(a.mobility || {})
-    .map(([id, m]) => `${id} ${K[m.cls] || m.cls}`)
+    // A STEP NO-GO is the one the grade does not explain, so it says so.
+    .map(([id, m]) => `${id} ${K[m.cls] || m.cls}${m.limit === 'STEP' ? ` (단차 ${m.step_m} m)` : ''}`)
     .join(' / ');
   const link = a.link ? `중계소 ${a.link.ko} ${a.link.quality} (${a.link.distance_m} m, 수목 ${a.link.foliage_m} m)` : '중계소 없음';
   const place = a.place ? `${a.place.ko}${a.place.inside ? '' : ` ${a.place.d} m 밖`}` : '';
@@ -95,7 +96,7 @@ export function sensorContext({ engine, hands, logger }, requiredModules = []) {
       '과업 물체 자세 · 노브/래치 상태',
       ...(logger?._armSpec ? ['Unitree G1 관절 목표 16-DoF (팔 7×2 + 그립 2) + 허리'] : []),
       ...(logger?.terrainAt ? ['지형 고도 · 경사 · 노면'] : []),
-      ...(logger?.fieldAt ? ['기동성 등급 (휴머노이드·사족·UGV·궤도) · 중계소 통신 품질 · GNSS 측위 (지형·수관 차폐, HDOP)'] : []),
+      ...(logger?.fieldAt ? ['기동성 등급 (휴머노이드·사족·UGV·궤도) · 발자국 통과성 지수 (경사·단차·거칠기) · 중계소 통신 품질 · GNSS 측위 (지형·수관 차폐, HDOP)'] : []),
       ...(logger?.environmentAt ? ['환경 스냅샷 · 시정 · 강수 · 분진 · 풍속 · 조도'] : []),
     ],
     required_modules: [...new Set(requiredModules)],

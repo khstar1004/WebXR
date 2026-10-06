@@ -179,6 +179,36 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   const roadGo = roadPts.filter(([x, z]) => fa.mobilityAt(x, z, 'QUADRUPED').cls !== 'NO_GO').length;
   check("the twin's Go2 patrol road is passable for a quadruped", roadGo === roadPts.length, `${roadGo}/${roadPts.length}`);
 
+  // Footprint traversability: slope, step and roughness as separate filters.
+  const { traversabilityAt, traversabilityAlong, gradeAt, roughnessAt } = await import('../src/world/FieldAnalysis.js');
+  const ramp = { cell: 0.38, groundY: (x) => 0.3 * x };
+  const onRamp = traversabilityAt(ramp, 3, 2, 'UGV');
+  check('a smooth ramp is slope, not step or roughness', onRamp.limiting === 'slope' && onRamp.stepM < 1e-6 && onRamp.roughnessM < 1e-3 && Math.abs(onRamp.slope - 0.3) < 1e-3);
+  const curb = (h) => ({ cell: 0.38, groundY: (x) => h * Math.min(1, Math.max(0, x / 0.38)) });
+  const read = [-0.3, 0, 0.25].map((x) => traversabilityAt(curb(0.3), x, 0, 'QUADRUPED').stepM);
+  check('a break the grid smears over a cell still reads its height', read.every((s) => Math.abs(s - 0.3) < 0.02), read.map((s) => s.toFixed(3)).join(' '));
+  const kerb = curb(0.22);
+  const byGrade = mobilityAt(kerb, 0, 0, 'UGV', 'road', gradeAt(kerb, 0, 0), roughnessAt(kerb, 0, 0));
+  const byStep = Object.fromEntries(PLATFORM_IDS.map((id) => [id, mobilityAt(kerb, 0, 0, id, 'road', gradeAt(kerb, 0, 0), roughnessAt(kerb, 0, 0), traversabilityAt(kerb, 0, 0, id))]));
+  check('a 22 cm kerb stops the wheeled UGV by STEP where the grade alone let it pass', byGrade.cls !== 'NO_GO' && byStep.UGV.cls === 'NO_GO' && byStep.UGV.limit === 'STEP', `${byGrade.cls} -> ${byStep.UGV.cls} ${byStep.UGV.limit}`);
+  check('...and legs and tracks climb it', ['HUMANOID', 'QUADRUPED', 'TRACKED'].every((id) => byStep[id].cls !== 'NO_GO'), PLATFORM_IDS.map((id) => `${id} ${byStep[id].cls}`).join(' '));
+  const leg = traversabilityAlong(kerb, { x: -3, z: 0 }, { x: 3, z: 0 }, 'UGV', 25);
+  check('a leg over the kerb is limited by the step, at the kerb', leg.limiting === 'step' && leg.minIndex < 0.34 && Math.abs(leg.worstAt - 0.5) < 0.1 && leg.meanIndex > 0.8, `min ${leg.minIndex.toFixed(2)} at ${leg.worstAt.toFixed(2)}, mean ${leg.meanIndex.toFixed(2)}`);
+
+  // On the field: the breaks in the west road decks are what grade missed.
+  const tUgv = fa.traversabilityMap('UGV');
+  let missed = 0;
+  for (let i = 0; i < tUgv.index.length; i++) {
+    if (!(tUgv.blocked[i] & 1)) continue;
+    const x = field.bounds.minX + (i % tUgv.nx) * tUgv.cell;
+    const z = field.bounds.minZ + Math.floor(i / tUgv.nx) * tUgv.cell;
+    if (gradeAt(field, x, z) < 0.82) missed++;
+  }
+  check('the field has steps a wheeled UGV cannot take that the grade test passed', missed > 20 && tUgv.stepBlocked < 0.01, `${missed} cells, ${(tUgv.stepBlocked * 100).toFixed(2)}% of the field`);
+  check('the UGV is the platform the steps stop most', PLATFORM_IDS.every((id) => fa.traversabilityMap(id).stepBlocked <= tUgv.stepBlocked), PLATFORM_IDS.map((id) => `${id} ${(fa.traversabilityMap(id).stepBlocked * 100).toFixed(2)}%`).join(' '));
+  const pads = spec.stations.map((s) => Math.min(...fa.traversabilityIndicesAt(s.x, s.z)));
+  check('every station is good footing for every platform', pads.every((v) => v >= 75), pads.join(' '));
+
   const near = fa.linkToRelay(fa.relay.x - 20, fa.relay.z - 5);
   const far = fa.linkToRelay(spec.stations[0].x, spec.stations[0].z);
   check('the radio is stronger near the relay than across the field', near.quality > far.quality, `${near.quality} vs ${far.quality} at ${Math.round(far.distanceM)} m`);
@@ -233,7 +263,7 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('the OP viewshed covers part of the field', vs.seenFrac > 0.02 && vs.seenFrac < 0.9, `${(vs.seenFrac * 100).toFixed(0)}% of the field seen`);
   const m0 = live.fieldAt(bx, bz);
   const np = PLATFORM_IDS.length;
-  check('a frame carries a class per platform, the relay link and the GNSS fix', m0.length === np + 7 && m0.slice(0, np).every((c) => c >= 0 && c <= 2) && m0[np] >= 0 && m0[np] <= 100 && m0[np + 1] >= 0 && m0[np + 1] <= 4, JSON.stringify(m0));
+  check('a frame carries a class per platform, the relay link and the GNSS fix', m0.length === 2 * np + 7 && m0.slice(np + 7).every((t) => t >= 0 && t <= 100) && m0.slice(0, np).every((c) => c >= 0 && c <= 2) && m0[np] >= 0 && m0[np] <= 100 && m0[np + 1] >= 0 && m0[np + 1] <= 4, JSON.stringify(m0));
   const a0 = live.analysisAt(bx, bz);
   check('the card reading names the place and the link', !!a0.place?.ko && !!a0.link?.ko && Object.keys(a0.mobility).length === PLATFORM_IDS.length, `${a0.place.ko} · ${a0.link.ko} ${a0.link.quality}`);
   let worse = 0;
@@ -388,7 +418,7 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   const quiet = shelter && E.noiseFloorAt(field, shelter.x, shelter.z, live.ew.jammers).riseDb < 3;
   check('electronic defilade is quiet, walkable and still reaches the relay', !!shelter && quiet && live.mask.walkable(shelter.x, shelter.z) && shelter.link >= 45, shelter ? `${shelter.ko}, link ${shelter.link}` : 'none');
   const m = live.fieldAt(b3.x, b3.z);
-  check('a frame records the noise rise, the cause and the effective link', m.length === np + 7 && m[np + 5] === 2 && m[np + 4] > 30, JSON.stringify(m.slice(np + 4)));
+  check('a frame records the noise rise, the cause and the effective link', m.length === 2 * np + 7 && m[np + 5] === 2 && m[np + 4] > 30, JSON.stringify(m.slice(np + 4)));
   live.setJammer(false);
   check('switching the drill is recorded both ways', events.length === 2 && events[0].active && !events[1].active && live.ewAt(b3.x, b3.z) === null);
 }

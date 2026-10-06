@@ -459,7 +459,9 @@ export class TerrainSite {
    * `FieldAnalysis` PLATFORM_IDS order (0 GO, 1 SLOW-GO, 2 NO-GO, under the
    * current weather), then the handset's link quality to the relay, 0..100,
    * then GNSS: fix code (0 none, 1 2D, 2 3D, 3 RTK float, 4 RTK fixed),
-   * HDOP x10 (-1 when there is no geometry) and satellites used.
+   * HDOP x10 (-1 when there is no geometry) and satellites used, then the
+   * EW reading (noise rise dB x10, cause code, effective link), then each
+   * platform's footprint traversability index, 0..100, in the same order.
    * The same numbers the operations console plans with, at the same point.
    */
   fieldAt(x, z) {
@@ -477,6 +479,7 @@ export class TerrainSite {
         const e = this.ewAt(x, z);
         return e ? [Math.round(e.noiseRiseDb * 10), e.code, e.effective] : [0, -1, link ? link.quality : -1];
       })(),
+      ...a.traversabilityIndicesAt(x, z),
     ];
   }
 
@@ -569,7 +572,15 @@ export class TerrainSite {
     const mobility = {};
     for (const id of Object.keys(PLATFORMS)) {
       const m = a.mobilityAt(x, z, id);
-      mobility[id] = { cls: m.cls, limit: m.limit, speed_mps: Math.round(m.speedMps * 100) / 100 };
+      const t = a.traversabilityAt(x, z, id);
+      mobility[id] = {
+        cls: m.cls,
+        limit: m.limit,
+        speed_mps: Math.round(m.speedMps * 100) / 100,
+        trav: Math.round(t.index * 100) / 100,
+        trav_limit: t.limiting,
+        step_m: Math.round(t.stepM * 100) / 100,
+      };
     }
     const l = a.linkToRelay(x, z);
     return {
