@@ -31,7 +31,11 @@ export class Engine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Not PCFSoft: three r185 deprecated it and swaps it for PCF on the first
+    // shadow pass. Every program the boot precompile built carried the old
+    // type, so each one was compiled a second time the first time it was
+    // drawn -- the whole hall on frame one, every bay on the first walk past.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.xr.enabled = true;
     this.renderer.xr.setFoveation(0.6);
     mount.appendChild(this.renderer.domElement);

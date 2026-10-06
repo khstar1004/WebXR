@@ -286,7 +286,11 @@ export class QuestProfile {
    */
   _setShadows(on, filter = 'soft', size = 0) {
     const r = this.engine.renderer;
-    const type = filter === 'soft' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    // Since three r185 'soft' draws as PCF: three replaces PCFSoft with PCF on
+    // the next shadow pass, so setting it only cost every material a second
+    // recompile on entering the headset. Both filters set PCF.
+    void filter;
+    const type = THREE.PCFShadowMap;
     let recompile = false;
     if (r.shadowMap.enabled !== on) {
       r.shadowMap.enabled = on;
