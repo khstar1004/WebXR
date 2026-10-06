@@ -1,3 +1,4 @@
+import { episodeEvents, eventsSummary } from './TwinEvents.js';
 import { BRAND } from '../config.js';
 import { classOf, describeClass, datasetCode, missionOf } from './Taxonomy.js';
 import { gradeHistogram } from './Quality.js';
@@ -245,6 +246,13 @@ export function localizationLine(l) {
   return l ? `측위 오차 1σ 최대 ${l.sigma_max_m} m · 종료 ${l.sigma_end_m} m · 추측항법 ${Math.round(l.dead_reckoning_frac * 100)} % · 최악 ${l.grade_worst}${l.longest_without_fix_s > 0 ? ` · 무측위 최장 ${l.longest_without_fix_s} s` : ''}` : null;
 }
 
+/** The twin-taxonomy events as one line: count per code, worst severity. */
+export function twinEventsLine(t) {
+  if (!t) return null;
+  if (!t.count) return `없음 (분류 체계 v${t.taxonomy_version})`;
+  return `${Object.entries(t.by_code).map(([k, n]) => `${k} ${n}`).join(' · ')} · 최악 ${t.worst} (v${t.taxonomy_version})`;
+}
+
 /** One readable line for the energy row. */
 export function energyLine(e) {
   return e ? `휴머노이드 ${e.wh} Wh · 배터리 −${e.soc_used_pct} %p (잔량 ${e.soc_end_pct} %) · 이동 ${e.distance_m} m${e.wh_per_100m != null ? ` (${e.wh_per_100m} Wh/100 m)` : ''} · 최대 ${e.peak_w} W` : null;
@@ -292,6 +300,8 @@ export function buildEpisodeCard(ep, ctx) {
       environment,
       energy: energyContext(ep),
       localization: localizationContext(ep),
+      // The console's event taxonomy over this run's own frames (TwinEvents.js).
+      twin_events: ep.frames?.some((f) => f.m) ? eventsSummary(episodeEvents(ep)) : null,
       load_kg: spec?.load ?? 0,
       fatigue: fatigueContext(ctx.session, ctx.logger?.archive?.length || 0),
       augment: ep.augmentEn || 'baseline',
@@ -458,6 +468,7 @@ export function cardMarkdown(card) {
     ...(c.terrain.mission_routes ? [row('임무 경로', routesLine(c.terrain.mission_routes))] : []),
     ...(c.energy ? [row('에너지', energyLine(c.energy))] : []),
     ...(c.localization ? [row('측위', localizationLine(c.localization))] : []),
+    ...(c.twin_events ? [row('트윈 사건', twinEventsLine(c.twin_events))] : []),
     row('기상', `${c.weather.ko} (${c.weather.en})`),
     row('환경 커버리지', c.environment?.samples ? `최저 시정 ${c.environment.min_visibility_m ?? '—'} m · 저시정 ${c.environment.degraded_pct}% · 상황 ${c.environment.events.join(', ') || '없음'} · 변경 ${c.environment.changes}회` : '—'),
     ...(c.scenario ? [row('수집 시나리오', `${c.scenario.label || c.scenario.profileId} · ${c.scenario.id}`)] : []),
@@ -538,6 +549,7 @@ export function cardRows(card) {
     ...(c.terrain.mission_routes ? [['맥락 정보', '임무 경로', routesLine(c.terrain.mission_routes)]] : []),
     ...(c.energy ? [['맥락 정보', '에너지', energyLine(c.energy)]] : []),
     ...(c.localization ? [['맥락 정보', '측위', localizationLine(c.localization)]] : []),
+    ...(c.twin_events ? [['맥락 정보', '트윈 사건', twinEventsLine(c.twin_events)]] : []),
     ['맥락 정보', '기상', `${c.weather.ko} · ${c.weather.en}`],
     ['맥락 정보', '환경 범위', c.environment?.samples ? `최저 ${c.environment.min_visibility_m ?? '—'} m · 저시정 ${c.environment.degraded_pct}% · ${c.environment.events.join(', ') || '상황 없음'}` : '—'],
     ...(c.scenario ? [['맥락 정보', '시나리오', `${c.scenario.label || c.scenario.profileId} · ${c.scenario.id}`]] : []),

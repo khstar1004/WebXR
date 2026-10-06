@@ -1062,6 +1062,34 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('the stop is latched: it will not release into a live hazard, and does once clear', m.estop.engaged === false && refused.cleared === false && /접근금지구역/.test(refused.reason) && ok.cleared && m.posture.level === 'SAFE' && m.codes()[4] === 1, refused.reason);
 }
 
+/* ---- the console's event taxonomy over recorded frames ------------------ */
+{
+  const TE = await import('../src/data/TwinEvents.js');
+  const m = (link, hum = 0) => [hum, 0, 0, 0, link, 2, 12, 6, 0, -1, link, 90, 90, 90, 90];
+  const frames = [];
+  for (let i = 0; i < 100; i++) {
+    const ts = i / 10;
+    const f = { t: 'f', ts, m: m(i >= 20 && i < 50 ? 60 : i >= 62 && i < 68 ? 70 : 95, i >= 70 && i < 75 ? 2 : 0), lz: [i < 5 ? 500 : 120, 0, 2, i < 5 ? -1 : 0, 0] };
+    if (i >= 80 && i < 85) f.lc = [2, 1, 0];
+    if (i >= 90) f.px = [3, 0, 120, 8];
+    if (i >= 40 && i < 45) f.sf = [2, 1, 0, -25, 0];
+    frames.push(f);
+  }
+  const events = [{ t: 'e', ts: 3, e: 'charge', d: { kind: 'OPENED', trigger: 'RESERVE', unit: 'PATROL-Q1', soc: 13, name: '숙영지 전방 충전대' } }, { t: 'e', ts: 8, e: 'charge', d: { kind: 'COMPLETED', unit: 'PATROL-Q1', soc: 85 } }];
+  const spans = TE.episodeEvents({ frames, events, duration: 9.9 });
+  const of = (code) => spans.filter((s) => s.code === code);
+  const deg = of('COM_LINK_DEGRADED');
+  check('a link under direct is one span per run, and a gap over a second splits it', deg.length === 2 && deg[0].start_s === 2 && deg[0].end_s === 4.9 && deg[1].start_s === 6.2, deg.map((s) => `${s.start_s}-${s.end_s}`).join(' '));
+  check('a lost link replaces the degraded one, and is corroborated by mesh and backbone', of('COM_LINK_LOST').length === 1 && of('COM_LINK_LOST')[0].corroborated && of('COM_LINK_LOST')[0].confidence === Math.round(40 + 35 + 25 * 0.95) && !deg.some((s) => s.start_s <= 8.4 && s.end_s >= 8));
+  check('localization drift waits for the first fix', of('RDY_LOCALIZATION_DRIFT')[0]?.start_s === 0.5);
+  check('slope, keep-out and collision runs are filed under their cards', of('MOB_SLOPE_UNSAFE')[0]?.duration_s === 0.4 && of('MOB_GEOFENCE')[0]?.severity === 'CRITICAL' && of('MOB_COLLISION_RISK')[0]?.start_s === 9);
+  const res = of('RDY_ENERGY_RESERVE')[0];
+  check("a robot sent to charge at its reserve is a readiness event until its charge ends", res?.unit === 'PATROL-Q1' && res.start_s === 3 && res.end_s === 8 && res.family === 'READINESS');
+  check("each span carries the card's capture window, clipped to the run", spans.every((s) => s.capture[0] >= 0 && s.capture[1] <= 9.9) && deg[0].capture[0] === 0);
+  const sum = TE.eventsSummary(spans);
+  check('the summary is versioned with the taxonomy', sum.taxonomy_version === '1.0.0' && sum.worst === 'CRITICAL' && sum.count === spans.length);
+}
+
 /* ---- detections: the twin's projection, against a known camera --------- */
 {
   const THREE = await import('three');

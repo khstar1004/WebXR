@@ -141,6 +141,9 @@ const check = (name, ok, detail = '') => {
   check('the converter runs on a field session with a synthetic set', r.status === 0, r.status ? r.stderr.slice(0, 200) : /synthetic: (.*)/.exec(r.stdout)?.[1]);
 
   const info = JSON.parse(await readFile(path.join(out, 'meta', 'info.json'), 'utf8'));
+  const tev = (await readFile(path.join(out, 'meta', 'twin_events.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const codes = new Set(tev.map((r) => r.code));
+  check("field episodes are cut into the console's event taxonomy", tev.length > 0 && tev.every((r) => r.taxonomy_version === '1.0.0' && r.episode_index >= 0) && codes.has('COM_LINK_DEGRADED') && codes.has('COM_LINK_LOST') && codes.has('MOB_COLLISION_RISK'), [...codes].join(' '));
   check('the field context is declared as features', !!info.features['observation.terrain'] && info.features['observation.field']?.shape[0] === 28 && !!info.features['observation.env'] && info.synthetic?.samples === 2);
   const csv = (await readFile(path.join(out, 'data', 'chunk-000', 'episode_000000.csv'), 'utf8')).split('\n');
   const head = csv[0].split(',');

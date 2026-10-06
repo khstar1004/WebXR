@@ -338,6 +338,8 @@ export async function run() {
   const loc = haul?.card?.context.localization;
   check('the card says how well the robot knew where it was', !!loc && loc.sigma_max_m > 0 && ['OK', 'WARN', 'ERROR'].includes(loc.grade_worst), JSON.stringify(loc));
   check('the card carries the mission routes from the motor pool', Object.values(shell?.card?.context.terrain.mission_routes?.routes || {}).filter(Boolean).length === 4, JSON.stringify(shell?.card?.context.terrain.mission_routes?.routes?.UGV ? { ...shell.card.context.terrain.mission_routes.routes.UGV, stops: undefined } : null));
+  const tev = haul?.card?.context.twin_events;
+  check("the card files the run's events under the console's taxonomy", !!tev && tev.taxonomy_version === '1.0.0' && Array.isArray(tev.spans) && tev.spans.every((s) => s.code && s.capture.length === 2), JSON.stringify(tev?.by_code));
   check('the card carries the twin analysis', !!shell?.card?.context.terrain.analysis?.link && !!shell.card.context.terrain.analysis.place && !!shell.card.context.terrain.analysis.gnss?.fix, shell?.card?.context.terrain.analysis?.gnss?.fix);
   const radio = eps.find((e) => e.task === 'f03_radio');
   const comms = radio?.events.find((e) => e.e === 'task_custom' && e.d?.name === 'comms');

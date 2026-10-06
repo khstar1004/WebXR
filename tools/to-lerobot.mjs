@@ -514,6 +514,14 @@ header.forEach((name, k) => {
   };
 });
 await writeFile(path.join(OUT, 'meta', 'stats.json'), JSON.stringify(statsOut, null, 2) + '\n');
+// The console's event taxonomy over each field episode's own frames
+// (src/data/TwinEvents.js): one row per event span, keyed to the episode.
+if (FIELD) {
+  const { episodeEvents, EVENT_TAXONOMY_VERSION } = await import('../src/data/TwinEvents.js');
+  const evRows = withRobot.flatMap((ep, i) => episodeEvents({ frames: ep.frames, events: ep.events, duration: ep.meta.duration }).map((s) => ({ episode_index: i, taxonomy_version: EVENT_TAXONOMY_VERSION, ...s })));
+  await writeFile(path.join(OUT, 'meta', 'twin_events.jsonl'), evRows.map((r) => JSON.stringify(r)).join('\n') + (evRows.length ? '\n' : ''));
+  console.log(`twin events: ${evRows.length} span(s) under taxonomy v${EVENT_TAXONOMY_VERSION}`);
+}
 
 await writeFile(path.join(OUT, 'meta', 'info.json'), JSON.stringify(info, null, 2) + '\n');
 if (SYNTH) {
