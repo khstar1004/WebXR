@@ -420,6 +420,8 @@ export class SyntheticCapture {
     if (T._routeGroup?.visible) out.push(T._routeGroup);
     const zones = this.engine.scene.getObjectByName('keepout_zones');
     if (zones?.visible) out.push(zones);
+    const memory = this.engine.scene.getObjectByName('detection_memory');
+    if (memory?.visible) out.push(memory);
     for (const o of T.billboards || []) if (o.visible) out.push(o);
     return out;
   }

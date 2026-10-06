@@ -340,6 +340,8 @@ export async function run() {
   check('the card carries the mission routes from the motor pool', Object.values(shell?.card?.context.terrain.mission_routes?.routes || {}).filter(Boolean).length === 4, JSON.stringify(shell?.card?.context.terrain.mission_routes?.routes?.UGV ? { ...shell.card.context.terrain.mission_routes.routes.UGV, stops: undefined } : null));
   const pcFrames = haul?.frames.filter((f) => Array.isArray(f.tk) && Array.isArray(f.ps) && f.ps.length === 4 && f.tk.every((t) => t.length === 5)) || [];
   check("every frame carries the robot's tracks and its camera streams' state", haul && pcFrames.length === haul.frames.length, `${pcFrames.length}/${haul?.frames.length} · ps ${JSON.stringify(haul?.frames.at(-1)?.ps)}`);
+  const dmFrames = haul?.frames.filter((f) => Array.isArray(f.dm) && f.dm.length === 4 && f.dm[0] <= f.dm[1]) || [];
+  check('every frame carries the detection memory counts', haul && dmFrames.length === haul.frames.length, `${dmFrames.length}/${haul?.frames.length} · dm ${JSON.stringify(haul?.frames.at(-1)?.dm)}`);
   // 임무 후검토 over the session: the panel proposes, a person accepts and judges.
   {
     const P = A.panels.aarPanel;
@@ -400,6 +402,43 @@ export async function run() {
     conditionPanel.onSelect('safety:stop');
     h.tick(2);
     check('the panel stop latches the posture to STOPPED and releases it', stopped === 3 && A.logger.safetyAt()[0] !== 3 && SF.estop.count >= 1, `${stopped} -> ${A.logger.safetyAt()[0]}`);
+  }
+  // Detection memory: what the camera saw stays on the field after the tracker lets go.
+  {
+    const seen = [];
+    const off = A.logger.onEvent((name, d) => {
+      if (name === 'memory') seen.push(d);
+    });
+    A.desktop.freeMove = true;
+    // The episodes above may already have seen every actor; a record is made
+    // once and reinforced after, so what is checked is that this look landed.
+    const sightingsOf = (id) => A.detectionMemory().records.find((r) => r.id === id)?.sightings ?? 0;
+    let target = null;
+    let had = 0;
+    for (const a of A.actors.actors) {
+      had = sightingsOf(a.id);
+      A.desktop.teleport(a.x - 10, a.z - 10, a.x, a.z);
+      h.tick(60);
+      if (sightingsOf(a.id) > had) {
+        target = a;
+        break;
+      }
+    }
+    const rec = target && A.detectionMemory().records.find((r) => r.id === target.id);
+    const news = target ? seen.filter((e) => e.edge === 'NEW' && e.id === target.id).length : -1;
+    check('an actor in view becomes a world-anchored memory record, logged NEW only the first time', !!rec && news === (had ? 0 : 1) && A.logger.memoryAt()[0] >= 1, rec ? `${rec.id} ${rec.className} ${rec.bestConfidence.toFixed(2)} @${rec.position.x.toFixed(0)},${rec.position.z.toFixed(0)} · sightings ${had} -> ${rec.sightings} · NEW ${news}` : 'no actor came into view');
+    if (rec) {
+      const sightings = rec.sightings;
+      // Turn round: the track coasts and drops; the record must not grow from the coast.
+      A.desktop.teleport(target.x - 10, target.z - 10, target.x - 60, target.z - 60);
+      h.tick(60 * 6);
+      const after = A.detectionMemory().records.find((r) => r.id === target.id);
+      const tracked = A.perception().tracks.some((t) => t.id === target.id && t.state !== 'COASTING');
+      const mark = A.engine.scene.getObjectByName('detection_memory')?.children.find((g) => g.userData.memory === target.id);
+      check('out of sight the record is kept, not reinforced, and marked where it was seen', !!after && !tracked && after.sightings === sightings && !!mark, `sightings ${sightings} -> ${after?.sightings} · mark ${!!mark}`);
+    }
+    off?.();
+    A.desktop.freeMove = false;
   }
 
   // A climb is slower than the flat: the same stick push covers less ground uphill.

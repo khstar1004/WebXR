@@ -66,6 +66,8 @@ export class ActionLogger {
     this.safetyAt = null;
     /** () => [tracks [[actor kind code, state 0 NEW / 1 TRACKED / 2 COASTING, confidence %, range m x10, bearing deg]], streams [front RGB status, fps, latency ms, LiDAR status]] (`viz/Perception.js`). */
     this.perceptionAt = null;
+    /** () => [records still believed, records kept, sightings folded in, furthest detection m x10] (`viz/DetectionMemory.js`). */
+    this.memoryAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -393,6 +395,8 @@ export class ActionLogger {
       frame.tk = tk;
       frame.ps = ps;
     }
+    // What the camera has found and still believes, after the tracker let go.
+    if (this.memoryAt) frame.dm = this.memoryAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }

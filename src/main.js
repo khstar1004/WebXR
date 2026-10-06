@@ -76,6 +76,7 @@ import { CasualtyDrill, casualtyBanner } from './world/Casualty.js';
 import { SafetyMonitor, zonesInFrame } from './world/Safety.js';
 import { Profiler } from './core/Profiler.js';
 import { createPerceptionFrame, stepPerception, observeActors, trackEdges, TRACK_STATE_CODES, STREAM_STATUS_CODES } from './viz/Perception.js';
+import { createDetectionMemory, rememberDetections, beliefAt, recordAgeMs, summarizeDetectionMemory, MIN_MEMORY_BELIEF } from './viz/DetectionMemory.js';
 import { lineOfSight, VISUAL_FOLIAGE_OPAQUE_M } from './world/FieldAnalysis.js';
 import { ribbonGeometry } from './world/Wayfinding.js';
 import { makeLabel } from './world/materials.js';
@@ -1175,6 +1176,102 @@ function updatePerception(dt) {
   const next = stepPerception(perception, { contacts, linkQuality: link, speedMps: energy?._v ?? 0 }, step);
   for (const e of trackEdges(perception, next)) logger.event('track', e);
   perception = next;
+  rememberSeen(next, contacts);
+}
+/*
+ * What the robot's camera has found and still believes (`viz/DetectionMemory.js`,
+ * the twin's detection memory). The tracker drops a track a couple of seconds
+ * after it leaves the frame; this keeps a world-anchored record of every actor
+ * the detector really reported, decaying on the class's own half-life, so the
+ * field does not go blank behind the robot. Fed only from tracks the detector
+ * saw this tick -- never from coasting ones. A record first made or faded past
+ * belief is an event; the counts go in every frame; a remembered actor out of
+ * sight is marked where it was seen, fainter as the belief decays.
+ */
+let detectionMemory = perception ? createDetectionMemory() : null;
+const memoryFaded = new Set();
+let memoryMarks = null;
+let memoryClock = 0;
+const MEMORY_COLOR = { PERSON: 0xffd166, VEHICLE: 0x4cc3ff, ROBOT: 0x9bff8a };
+const memoryNowMs = () => perceptionTime * 1000;
+if (detectionMemory) {
+  logger.memoryAt = () => {
+    const s = summarizeDetectionMemory(detectionMemory, memoryNowMs());
+    return [s.live, s.records, s.totalSightings, Math.round(s.furthestDetectionM * 10)];
+  };
+  memoryMarks = new THREE.Group();
+  memoryMarks.name = 'detection_memory';
+  engine.scene.add(memoryMarks);
+}
+function rememberSeen(frame, contacts) {
+  const seen = new Set(contacts.map((c) => c.id));
+  const b = terrain.field.bounds;
+  const sightings = [];
+  for (const t of frame.tracks) {
+    if (t.state === 'COASTING' || !seen.has(t.id)) continue;
+    const a = actors.get(t.id);
+    if (!a) continue;
+    sightings.push({
+      id: t.id,
+      label: t.className,
+      korean: ACTOR_KINDS[a.kind]?.ko ?? a.kind,
+      className: t.className,
+      // Every actor on the range is the unit's own: a training ground, not a contact.
+      affiliation: 'friend',
+      confidence: t.confidence,
+      rangeM: t.rangeM,
+      position: { x: a.x, z: a.z },
+      mapPercent: { left: ((a.x - b.minX) / (b.maxX - b.minX)) * 100, top: ((a.z - b.minZ) / (b.maxZ - b.minZ)) * 100 },
+    });
+  }
+  const before = new Set(detectionMemory.records.map((r) => r.id));
+  detectionMemory = rememberDetections(detectionMemory, { nowMs: memoryNowMs(), observerId: 'operator_robot', cameraView: 'head_rgb', sightings });
+  for (const s of sightings) {
+    memoryFaded.delete(s.id);
+    if (before.has(s.id)) continue;
+    const r = detectionMemory.records.find((q) => q.id === s.id);
+    logger.event('memory', { edge: 'NEW', id: s.id, class: s.className, ko: s.korean, confidence: Math.round(r.bestConfidence * 100) / 100, range_m: Math.round(s.rangeM * 10) / 10, x: Math.round(s.position.x * 10) / 10, z: Math.round(s.position.z * 10) / 10 });
+  }
+}
+/** Once a second: fade edges, and the marks for what is remembered but out of sight. */
+function updateDetectionMemory(dt) {
+  if (!detectionMemory) return;
+  memoryClock += dt;
+  if (memoryClock < 1) return;
+  memoryClock = 0;
+  const now = memoryNowMs();
+  const tracked = new Set(perception.tracks.filter((t) => t.state !== 'COASTING').map((t) => t.id));
+  memoryMarks.clear();
+  for (const r of detectionMemory.records) {
+    const belief = beliefAt(r, now);
+    if (belief < MIN_MEMORY_BELIEF) {
+      if (!memoryFaded.has(r.id)) {
+        memoryFaded.add(r.id);
+        logger.event('memory', { edge: 'FADED', id: r.id, class: r.className, best: Math.round(r.bestConfidence * 100) / 100, age_s: Math.round(recordAgeMs(r, now) / 1000), sightings: r.sightings });
+      }
+      continue;
+    }
+    if (tracked.has(r.id)) continue;
+    memoryMarks.add(memoryMark(r, belief / Math.max(1e-6, r.bestConfidence)));
+  }
+}
+const memoryPost = new THREE.CylinderGeometry(0.07, 0.07, 3, 6).translate(0, 1.5, 0);
+const memoryGem = new THREE.OctahedronGeometry(0.5).translate(0, 3.5, 0);
+const memoryMats = new Map();
+/** A post and a gem where the record was seen; opacity in eighths of what the belief still holds. */
+function memoryMark(r, held) {
+  const step = Math.max(1, Math.round(held * 8));
+  const key = `${r.className}:${step}`;
+  let mat = memoryMats.get(key);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({ color: MEMORY_COLOR[r.className] ?? 0xffffff, transparent: true, opacity: 0.15 + 0.7 * (step / 8), depthWrite: false });
+    memoryMats.set(key, mat);
+  }
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(memoryPost, mat), new THREE.Mesh(memoryGem, mat));
+  g.position.set(r.position.x, terrain.groundY(r.position.x, r.position.z), r.position.z);
+  g.userData.memory = r.id;
+  return g;
 }
 let contactClockMs = 0;
 let contactBeacon = null;
@@ -3162,7 +3259,10 @@ engine.add((dt, t) => {
   if (actors) P('actors', () => { for (const ev of actors.update(dt)) logger.event('deconflict', ev); });
   P('casualty+charge', () => updateCasualty(dt));
   P('safety', () => updateSafety());
-  P('perception', () => updatePerception(dt));
+  P('perception', () => {
+    updatePerception(dt);
+    updateDetectionMemory(dt);
+  });
   P('proximity', () => updateProximity(dt));
   P('energy+localization', () => updateEnergy(dt));
   capturePanel.status.task = tasks.active?.spec.title || '';
@@ -3751,7 +3851,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, perception: () => perception, prof, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, perception: () => perception, detectionMemory: () => detectionMemory, prof, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,
