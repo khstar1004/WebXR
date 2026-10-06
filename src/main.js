@@ -72,6 +72,7 @@ import { EnergyMeter } from './world/Energy.js';
 import { LocalizationTracker, tractionDemand, SOURCE_KO } from './world/Localization.js';
 import { CasualtyDrill, casualtyBanner } from './world/Casualty.js';
 import { makeLabel } from './world/materials.js';
+import { deriveChargingStations, energyFieldTo, ChargeController } from './world/Charging.js';
 import { DemoTour } from './ui/DemoTour.js';
 import { TwinLink } from './net/TwinLink.js';
 import { AnnotationStore } from './data/Annotations.js';
@@ -896,7 +897,7 @@ function updateProximity(dt) {
  * the operator authorises, the twin's route server lays the way, and arrival
  * is measured. The patrol robot keeps its own battery for the 25 % rule.
  */
-const patrolMeter = actors?.get('PATROL-Q1') ? new EnergyMeter('QUADRUPED') : null;
+const patrolMeter = actors?.get('PATROL-Q1') ? new EnergyMeter('QUADRUPED', { socPct: Math.min(100, Math.max(1, Number(new URLSearchParams(location.search).get('patrolSoc')) || 100)) }) : null;
 let casualtyClockMs = 0;
 const casualty = actors && terrain?.analysis
   ? new CasualtyDrill({
@@ -904,7 +905,7 @@ const casualty = actors && terrain?.analysis
     responders: () => {
       const out = [];
       const q = actors.get('PATROL-Q1');
-      if (q && !q.down) out.push({ id: q.id, name: '순찰 사족로봇 PATROL-Q1', kind: 'QUADRUPED', battery: patrolMeter.socPct, ready: true, position: { x: q.x, z: q.z } });
+      if (q && !q.down) out.push({ id: q.id, name: '순찰 사족로봇 PATROL-Q1', kind: 'QUADRUPED', battery: patrolMeter.socPct, ready: !patrolCharge?.engaged, position: { x: q.x, z: q.z } });
       if (energy) {
         const h = engine.headPosition(new THREE.Vector3());
         out.push({ id: 'OPERATOR', name: '조작자 휴머노이드', kind: 'HUMANOID', battery: energy.socPct, ready: true, position: { x: h.x, z: h.z } });
@@ -924,6 +925,55 @@ const casualty = actors && terrain?.analysis
   })
   : null;
 if (casualty) logger.casualtyAt = () => casualty.codes();
+/*
+ * The patrol robot's charging (`world/Charging.js`, the twin's charging
+ * network): it goes to the station that gets it back soonest once the charge
+ * left over that trip falls to the reserve, charges on the acceptance curve,
+ * and returns to its round; standing on a pad anyway is a top-up. While it is
+ * tied up with a charge it is not offered for a casualty. `?patrolSoc=` sets
+ * its starting charge.
+ */
+const chargingStations = terrain?.analysis ? deriveChargingStations(terrain.analysis.places, terrain.mask) : [];
+if (terrain) terrain.chargingStations = chargingStations;
+let chargeFields = null;
+const chargeFieldsNow = () => {
+  const key = terrain.mobilityKey;
+  if (chargeFields?.key !== key) {
+    const g = terrain.routeGraph('QUADRUPED');
+    chargeFields = { key, list: chargingStations.map((s) => energyFieldTo(g, terrain.field, s, (x, z) => terrain.surfaceAt(x, z))).filter(Boolean) };
+  }
+  return chargeFields.list;
+};
+const patrolCharge = patrolMeter && chargingStations.length
+  ? new ChargeController({
+    kind: 'QUADRUPED',
+    fields: chargeFieldsNow,
+    soc: () => patrolMeter.socPct,
+    addSoc: (pct) => (patrolMeter.socPct = Math.min(100, patrolMeter.socPct + pct)),
+    position: () => {
+      const q = actors.get('PATROL-Q1');
+      return { x: q.x, z: q.z };
+    },
+    go: (path) => actors.dispatch('PATROL-Q1', path, null),
+    home: () => {
+      const q = actors.get('PATROL-Q1');
+      const h = q.home ? q.home.track.at(q.home.s) : null;
+      const back = h && terrain.missionRoute('QUADRUPED', { x: q.x, z: q.z }, { x: h.x, z: h.z })?.path;
+      if (back) actors.dispatch('PATROL-Q1', [[q.x, q.z], ...back.slice(1, -1), [h.x, h.z]], null);
+      else actors.release('PATROL-Q1');
+    },
+    arrived: () => !!actors.get('PATROL-Q1').mission?.arrived || !actors.get('PATROL-Q1').mission,
+    busy: () => casualty?.event?.responderId === 'PATROL-Q1',
+    ambientC: () => terrain.weather?.temperatureC ?? 20,
+    onEvent: (e) => {
+      logger.event('charge', { unit: 'PATROL-Q1', ...e });
+      if (e.kind === 'RETURNED') actors.release('PATROL-Q1');
+      if (e.kind === 'OPENED') hud.toast(`순찰 사족로봇 충전 · ${e.name}`, 'info', `잔량 ${e.soc}% · 복귀 비용 ${e.trip_pct}%p · ${e.trigger === 'RESERVE' ? '복귀 한계' : e.trigger}`);
+      if (e.kind === 'COMPLETED') hud.toast('순찰 사족로봇 충전 완료', 'ok', `${e.soc}% · ${e.delivered_kwh} kWh · ${e.minutes}분`);
+    },
+  })
+  : null;
+if (patrolCharge) logger.chargeAt = () => patrolCharge.codes();
 /** The twin's marker over the person: two words, one of them an alarm. */
 let casualtyMarker = null;
 function casualtyMark(ev) {
@@ -989,6 +1039,7 @@ function updateCasualty(dt) {
   casualtyClockMs += dt * 1000;
   const q = actors.get('PATROL-Q1');
   if (patrolMeter && q) patrolMeter.step(dt, q.x, q.z, (x, z) => terrain.groundY(x, z), (x, z) => terrain.surfaceAt(x, z));
+  patrolCharge?.step(dt);
   const changed = casualty.step(casualtyClockMs);
   if (changed) casualtyRecord('arrive', changed);
 }
@@ -3538,7 +3589,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

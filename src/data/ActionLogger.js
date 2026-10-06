@@ -60,6 +60,8 @@ export class ActionLogger {
     this.localizationAt = null;
     /** () => [casualty state 0 reported..3 on scene, m to go x10, ETA s] while a KASROS request is open, else null. */
     this.casualtyAt = null;
+    /** () => [patrol robot charge session 0 none / 1 en route / 2 queued / 3 charging / 4 returning, its charge % x10, pack temp C x10]. */
+    this.chargeAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -377,6 +379,8 @@ export class ActionLogger {
       const cs = this.casualtyAt();
       if (cs) frame.cs = cs;
     }
+    // The patrol robot's battery and whether it is off charging.
+    if (this.chargeAt) frame.ch = this.chargeAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }

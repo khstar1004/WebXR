@@ -5,6 +5,7 @@ import { FieldAnalysis, PLATFORMS, LINK_KO } from './FieldAnalysis.js';
 import { routeEnergy } from './Energy.js';
 import { ribbonGeometry } from './Wayfinding.js';
 import { buildRouteGraph, planRoute, assessRoute, MISSION_SCORERS } from './RouteGraph.js';
+import { CONNECTOR_KO } from './Charging.js';
 import { DRILL_JAMMERS, EW_LEVELS, noiseFloorAt, classifyDegradation, findDefilade, bearingKo } from './Ew.js';
 import { YANGPYEONG_SITE, solarPosition, illuminanceLux, daylightPhase, PHASE_KO, opticalImpact, sunColorAt, mixHex, fieldClock, formatClock, dayOfYear, seasonAt, foliageDensityAt, foliageColorAt, FOLIAGE_REFERENCE, temperatureAt, precipitationAt } from './Sun.js';
 
@@ -1010,6 +1011,19 @@ export class TerrainSite {
         pts.push(new THREE.Vector3(x, this.groundY(x, z) + 0.25, z));
       }
       g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.7 })));
+    }
+    // The charging network (`Charging.js`), sited on the walk mask by the app.
+    for (const st of this.chargingStations || []) {
+      const y = this.groundY(st.x, st.z);
+      const accent = st.kind === 'DEPOT' ? '#4cc3ff' : st.kind === 'FORWARD_PAD' ? '#39d98a' : '#ffd166';
+      const pad = new THREE.Mesh(new THREE.CircleGeometry(1.1, 24), new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.set(st.x, y + 0.06, st.z);
+      g.add(pad);
+      const lbl = makeLabel(`⚡ ${st.name}`, { width: 3.4, height: 0.8, color: '#e6edf4', sub: `${st.id} · ${CONNECTOR_KO[st.connector]} ${st.bayPowerKw} kW × ${st.bays} · 공급 ${st.supplyKw} kW`, accent, bg: 'rgba(13,19,25,0.82)', px: 160 });
+      lbl.position.set(st.x, y + 3, st.z);
+      lbl.userData.billboard = true;
+      g.add(lbl);
     }
     const route = this.meta.routes?.[0];
     if (route?.points?.length) {

@@ -43,12 +43,16 @@ export const CHASSIS = {
   TRACKED: { massKg: 54000, inertiaKgM2: 210000, cot: 0.14, idleW: 4200, wheeled: true },
 };
 
-/** The packs, the twin's `BATTERY_SYSTEMS` (UGV is its WHEELED class). */
+/**
+ * The packs, the twin's `BATTERY_SYSTEMS` (UGV is its WHEELED class):
+ * voltage, capacity and the current a bay can push in, whose ratio to the
+ * capacity is the pack's charge C-rate (`Charging.js`).
+ */
 export const PACKS = {
-  HUMANOID: { voltageV: 48, capacityAh: 31.25 },
-  QUADRUPED: { voltageV: 48, capacityAh: 12.917 },
-  UGV: { voltageV: 48, capacityAh: 50 },
-  TRACKED: { voltageV: 600, capacityAh: 160 },
+  HUMANOID: { voltageV: 48, capacityAh: 31.25, chargingCurrentA: 37.5 },
+  QUADRUPED: { voltageV: 48, capacityAh: 12.917, chargingCurrentA: 19.4 },
+  UGV: { voltageV: 48, capacityAh: 50, chargingCurrentA: 100 },
+  TRACKED: { voltageV: 600, capacityAh: 160, chargingCurrentA: 128 },
 };
 
 export const packWh = (id) => PACKS[id].voltageV * PACKS[id].capacityAh;

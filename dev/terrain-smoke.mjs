@@ -929,6 +929,80 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('standing down: the soldier gets up and the robot goes back to its round', !sq.down && !act.get('PATROL-Q1').mission && drill.event === null);
 }
 
+/* ---- charging: the twin's charging network on the same ground --------- */
+{
+  const Ch = await import('../src/world/Charging.js');
+  const E = await import('../src/world/Energy.js');
+  const { ActorSystem } = await import('../src/world/Actors.js');
+  const cc = Ch.packKwh('QUADRUPED') * Ch.packChargeCRate('QUADRUPED');
+  check('constant current to the knee at the pack C-rate, then a taper', Math.abs(Ch.chargeAcceptanceKw('QUADRUPED', 40) - cc) < 1e-9 && Math.abs(Ch.chargeAcceptanceKw('QUADRUPED', 90) - cc / 2) < 1e-9 && Ch.chargeAcceptanceKw('QUADRUPED', 100) === 0, `${cc.toFixed(2)} kW CC`);
+  check('a cold pack refuses current, a hot one too', Ch.chargeAcceptanceKw('QUADRUPED', 40, 0) < cc * 0.06 && Math.abs(Ch.chargeAcceptanceKw('QUADRUPED', 40, 49) - cc / 2) < 1e-9);
+  const midPerPt = Ch.chargeMinutes('QUADRUPED', 40, 50, 11) / 10;
+  const tailPerPt = Ch.chargeMinutes('QUADRUPED', 90, 100, 11) / 10;
+  check('the tail costs more minutes a point: why 기회충전 pays', tailPerPt > 3 * midPerPt, `${midPerPt.toFixed(2)} vs ${tailPerPt.toFixed(2)} min/pt`);
+
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  const stations = Ch.deriveChargingStations(live.analysis.places, live.mask);
+  check('a station at every site work, on open walkable ground', stations.length === live.analysis.places.length && stations.every((s) => live.mask.walkable(s.x, s.z)) && stations.filter((s) => s.kind === 'DEPOT').length === 1, stations.map((s) => s.id).join(' '));
+  const g = live.routeGraph('QUADRUPED');
+  const fields = stations.map((s) => Ch.energyFieldTo(g, field, s)).filter(Boolean);
+  const depot = fields.find((f) => f.station.kind === 'DEPOT');
+  const near = depot.costFrom(depot.station.x + 5, depot.station.z);
+  const far = depot.costFrom(530, -40);
+  check('the way to a station is priced in joules from anywhere, more from further', near.wh < far.wh && far.seconds > near.seconds, `${near.wh.toFixed(2)} Wh near, ${far.wh.toFixed(1)} Wh / ${far.seconds.toFixed(0)} s from the range side`);
+  const path = depot.pathFrom(530, -40);
+  const viaModel = E.routeEnergy(field, path, 'QUADRUPED');
+  check('...and the path it prices costs about that by the energy model', Math.abs(viaModel.wh - far.wh) / far.wh < 0.25 && Math.hypot(path.at(-1)[0] - depot.station.x, path.at(-1)[1] - depot.station.z) < 1e-9, `field ${far.wh.toFixed(1)} Wh, model ${viaModel.wh.toFixed(1)} Wh`);
+  const ranked = Ch.rankStations({ kind: 'QUADRUPED', soc: 40, x: 530, z: -40 }, fields);
+  check('stations rank by travel + wait + charge', ranked.length >= 4 && ranked.every((r, i) => !i || r.totalMinutes >= ranked[i - 1].totalMinutes), ranked.slice(0, 3).map((r) => `${r.station.id} ${r.totalMinutes.toFixed(1)}min`).join(', '));
+
+  // The patrol robot, low, on its round: reserve -> station -> charge -> back.
+  const act = new ActorSystem(live, { deconflict: true });
+  act.update(20);
+  const meter = new E.EnergyMeter('QUADRUPED', { socPct: 14 });
+  const events = [];
+  const q = act.get('PATROL-Q1');
+  const ctl = new Ch.ChargeController({
+    kind: 'QUADRUPED',
+    fields: () => fields,
+    soc: () => meter.socPct,
+    addSoc: (p) => (meter.socPct = Math.min(100, meter.socPct + p)),
+    position: () => ({ x: q.x, z: q.z }),
+    go: (p) => act.dispatch(q.id, p, null),
+    home: () => {
+      const h = q.home.track.at(q.home.s);
+      const back = live.missionRoute('QUADRUPED', { x: q.x, z: q.z }, { x: h.x, z: h.z }).path;
+      act.dispatch(q.id, [[q.x, q.z], ...back.slice(1, -1), [h.x, h.z]], null);
+    },
+    arrived: () => !!q.mission?.arrived,
+    busy: () => false,
+    ambientC: () => 20,
+    onEvent: (e) => {
+      events.push(e);
+      if (e.kind === 'RETURNED') act.release(q.id);
+    },
+  });
+  let t = 0;
+  for (let i = 0; i < 60 * 60 * 5 && !events.some((e) => e.kind === 'RETURNED'); i++) {
+    const dt = ctl.state === 'CHARGING' ? 1 : 0.2;
+    act.update(dt);
+    meter.step(dt, q.x, q.z, (x, z) => field.groundY(x, z), (x, z) => field.surfaceAt(x, z));
+    ctl.step(dt);
+    t += dt;
+  }
+  const kinds = events.map((e) => e.kind).join(' > ');
+  const opened = events.find((e) => e.kind === 'OPENED');
+  check('at the point of no return the robot goes to charge, with the trip still covered', opened?.trigger === 'RESERVE' && opened.margin_pct > 0 && opened.margin_pct <= Ch.POLICY.reserveMarginPercent, opened ? `${opened.soc}% left, trip ${opened.trip_pct}%p -> ${opened.station}` : 'never opened');
+  const done = events.find((e) => e.kind === 'COMPLETED');
+  check('it charges on the curve to the release target and goes back to its round', kinds === 'OPENED > ARRIVED > STARTED > COMPLETED > RETURNED' && done.soc >= Ch.POLICY.depotCeilingPercent && !q.mission && !ctl.engaged, `${kinds} · ${done?.soc}% after ${done?.minutes} min, ${done?.delivered_kwh} kWh, ${(t / 60).toFixed(0)} min field time`);
+  check('the pack warmed while it charged, and stayed in its window', done.peak_temp_c > 20 && done.peak_temp_c < 40, `${done?.peak_temp_c} C peak`);
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(failed ? `\nterrain smoke: ${failed} FAILURES` : '\nall terrain smoke tests passed');
 process.exit(failed ? 1 : 0);

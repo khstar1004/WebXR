@@ -97,6 +97,17 @@ export async function run() {
   check('...frames carry the request while it is open', Array.isArray(A.casualty.codes()) && A.casualty.codes()[0] === 2);
   conditionPanel.onSelect('casualty:act');
   check('...and stands down: the soldier gets up', A.casualty.event === null && !A.actors.get(cas1.site.personId).down);
+  // Charging: six stations from the site works, and a robot off charging is not sent to a casualty.
+  const PC = A.patrolCharge;
+  check('the field has a charging network and the patrol robot a charger', !!PC && T.chargingStations?.length === 6 && T.chargingStations.every((st) => T.mask.walkable(st.x, st.z)), T.chargingStations?.map((st) => st.id).join(' '));
+  check('a full pack is not sent to charge', !PC.dispatch() && !PC.engaged);
+  PC.io.addSoc(-50);
+  check('sent to charge, it is on its way', PC.dispatch() && PC.state === 'EN_ROUTE' && PC.codes()[0] === 1 && !!A.actors.get('PATROL-Q1').mission, `${PC.session?.station.id}`);
+  conditionPanel.onSelect('casualty:act');
+  check('...and a casualty now goes to the operator instead', A.casualty.event?.responderId === 'OPERATOR', A.casualty.event?.responderName);
+  A.casualty.clear();
+  PC.session = null;
+  A.actors.release('PATROL-Q1');
 
   const h = harness();
   const { E, D } = h;
