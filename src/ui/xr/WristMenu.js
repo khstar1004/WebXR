@@ -28,6 +28,7 @@ const ITEMS = [
   { id: 'coverage', label: '수집 충족도', sub: 'MISSION × CONDITIONS', color: C.ok },
   { id: 'incidents', label: '상황 AAR', sub: 'EVIDENCE REVIEW', color: C.rust },
   { id: 'aar', label: '임무 후검토', sub: 'AFTER-ACTION · 구간 판정', color: C.rust },
+  { id: 'interventions', label: '개입 대기열', sub: 'INTERVENTION · 1:N', color: C.bad },
   { id: 'quests', label: '소요 공고', sub: 'QUEST BOARD', color: C.accent },
   { id: 'card', label: '데이터셋 카드', sub: 'DATASET CARD', color: C.sand },
   { id: 'replay', label: '동작 재현', sub: 'HUMANOID REPLAY', color: C.accent },

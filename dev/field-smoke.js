@@ -341,6 +341,8 @@ export async function run() {
   const pcFrames = haul?.frames.filter((f) => Array.isArray(f.tk) && Array.isArray(f.ps) && f.ps.length === 4 && f.tk.every((t) => t.length === 5)) || [];
   check("every frame carries the robot's tracks and its camera streams' state", haul && pcFrames.length === haul.frames.length, `${pcFrames.length}/${haul?.frames.length} · ps ${JSON.stringify(haul?.frames.at(-1)?.ps)}`);
   const dmFrames = haul?.frames.filter((f) => Array.isArray(f.dm) && f.dm.length === 4 && f.dm[0] <= f.dm[1]) || [];
+  const iqFrames = haul?.frames.filter((f) => Array.isArray(f.iq) && f.iq.length === 5 && f.iq.slice(0, 3).every((n) => n >= 0)) || [];
+  check('every frame carries the intervention queue counts and span load', haul && iqFrames.length === haul.frames.length, `${iqFrames.length}/${haul?.frames.length} · iq ${JSON.stringify(haul?.frames.at(-1)?.iq)}`);
   check('every frame carries the detection memory counts', haul && dmFrames.length === haul.frames.length, `${dmFrames.length}/${haul?.frames.length} · dm ${JSON.stringify(haul?.frames.at(-1)?.dm)}`);
   // 임무 후검토 over the session: the panel proposes, a person accepts and judges.
   {
@@ -402,6 +404,29 @@ export async function run() {
     conditionPanel.onSelect('safety:stop');
     h.tick(2);
     check('the panel stop latches the posture to STOPPED and releases it', stopped === 3 && A.logger.safetyAt()[0] !== 3 && SF.estop.count >= 1, `${stopped} -> ${A.logger.safetyAt()[0]}`);
+  }
+  // Intervention queue: an e-stop puts the operator's robot at the top, the panel releases it.
+  {
+    const seen = [];
+    const off = A.logger.onEvent((name, d) => {
+      if (name === 'intervention') seen.push(d);
+    });
+    if (A.safety.estop.engaged) A.safetyStop();
+    h.tick(75);
+    A.safetyStop();
+    h.tick(75);
+    const q = A.interventions();
+    const top = q?.groups[0];
+    check('an e-stop raises a critical safety stop that tops the queue', top?.unitId === 'OPERATOR' && top.flags[0].reason === 'SAFETY_STOP' && seen.some((e) => e.edge === 'RAISED' && e.reason === 'SAFETY_STOP') && A.logger.interventionAt()[0] >= 1, JSON.stringify(q?.groups.map((g) => [g.unitId, g.flags.map((f) => f.reason)])));
+    const P = A.panels.interventionPanel;
+    P.open?.();
+    P.render?.();
+    P.onSelect('act:OPERATOR');
+    h.tick(75);
+    P.close?.();
+    off?.();
+    check('the panel releases it and the flag clears', !A.safety.estop.engaged && seen.some((e) => e.edge === 'CLEARED' && e.reason === 'SAFETY_STOP') && !A.interventions().flags.some((f) => f.reason === 'SAFETY_STOP'), JSON.stringify(seen.map((e) => `${e.edge}:${e.unit}:${e.reason}`)));
+    check('the queue watches both robots', A.panels.interventionPanel.get()?.units === 2, String(A.panels.interventionPanel.get()?.units));
   }
   // Detection memory: what the camera saw stays on the field after the tracker lets go.
   {

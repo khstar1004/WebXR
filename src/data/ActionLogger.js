@@ -68,6 +68,8 @@ export class ActionLogger {
     this.perceptionAt = null;
     /** () => [records still believed, records kept, sightings folded in, furthest detection m x10] (`viz/DetectionMemory.js`). */
     this.memoryAt = null;
+    /** () => [critical flags, warning flags, advisory flags, top score or -1, span-of-control load %] (`world/Interventions.js`). */
+    this.interventionAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -397,6 +399,8 @@ export class ActionLogger {
     }
     // What the camera has found and still believes, after the tracker let go.
     if (this.memoryAt) frame.dm = this.memoryAt();
+    // Which robot needs the operator, and how loaded the operator is.
+    if (this.interventionAt) frame.iq = this.interventionAt();
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }

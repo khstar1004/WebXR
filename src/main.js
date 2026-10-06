@@ -56,6 +56,7 @@ import { ConditionsPanel } from './ui/xr/panels/ConditionsPanel.js';
 import { CoveragePanel } from './ui/xr/panels/CoveragePanel.js';
 import { IncidentReviewPanel } from './ui/xr/panels/IncidentReviewPanel.js';
 import { AarPanel } from './ui/xr/panels/AarPanel.js';
+import { InterventionPanel } from './ui/xr/panels/InterventionPanel.js';
 import { AarReviewStore } from './data/AarReview.js';
 import { QuestBoard } from './data/Quests.js';
 import { buildEpisodeCard, buildSessionCard, downloadCard, sessionSettings } from './data/DatasetCard.js';
@@ -67,7 +68,8 @@ import { Panel3D } from './ui/xr/Panel3D.js';
 import { setHighContrast as paintHighContrast } from './ui/xr/ui2d.js';
 import { MultiCam } from './viz/MultiCam.js';
 import { SyntheticCapture } from './viz/SyntheticCapture.js';
-import { ContactMonitor, CONTACT_KO, ACTION_KO } from './world/LostComms.js';
+import { ContactMonitor, CONTACT_KO, ACTION_KO, LOST_COMMS_POLICY } from './world/LostComms.js';
+import { evaluateInterventionQueue, spanOfControlLoad, interventionEdges } from './world/Interventions.js';
 import { ActorSystem, ACTOR_KINDS } from './world/Actors.js';
 import { ProximityMonitor, LEVEL_KO } from './world/Proximity.js';
 import { EnergyMeter, agedPackHealth } from './world/Energy.js';
@@ -1273,6 +1275,66 @@ function memoryMark(r, held) {
   g.userData.memory = r.id;
   return g;
 }
+/*
+ * Which robot needs the operator now (`world/Interventions.js`, the twin's
+ * intervention queue): the operator's humanoid and the patrol quadruped,
+ * ranked once a second from what is already measured -- a safety posture that
+ * inhibits motion, a link below usable (cut off) or below direct send
+ * (queued), the battery bands, a patrol robot no charger is reachable from.
+ * The twin's command-delivery and authority flags have no source here: there
+ * is no command audit log in this app. Flags are edges in the stream, the
+ * counts and the span-of-control load go in every frame.
+ */
+const interventionsOn = !!(terrain?.analysis && energy && safety && contact);
+let interventions = null;
+let interventionSpan = null;
+let interventionClock = 0;
+const linkAt = (x, z) => Math.round(terrain.ewAt(x, z)?.effective ?? terrain.analysis.linkToRelay(x, z)?.quality ?? 100);
+function interventionInput() {
+  const h = engine.headPosition(new THREE.Vector3());
+  const units = [{ id: 'OPERATOR', name: '조작자 휴머노이드', kind: 'HUMANOID', battery: Math.round(energy.socPct), signal: linkAt(h.x, h.z), status: '운용' }];
+  const telemetry = [];
+  const isolated = [];
+  const stranded = [];
+  const worst = safety.conditions.find((c) => c.severity === 'CRITICAL');
+  const px = proximity?.nearest;
+  telemetry.push({
+    unitId: 'OPERATOR',
+    safetyState: safety.posture.motionInhibited ? 'blocked' : safety.posture.level === 'CAUTION' ? 'caution' : 'clear',
+    obstacleSource: worst?.korean,
+    obstacleDistanceM: worst && worst.code.startsWith('COLLISION') && px ? px.clearance : undefined,
+  });
+  if (contact.out) isolated.push('OPERATOR');
+  const q = actors?.get('PATROL-Q1');
+  if (q && patrolMeter) {
+    const signal = linkAt(q.x, q.z);
+    units.push({ id: 'PATROL-Q1', name: '순찰 사족로봇', kind: 'QUADRUPED', battery: Math.round(patrolMeter.socPct), signal, status: q.down ? '정지' : '운용' });
+    if (signal < LOST_COMMS_POLICY.usableLinkQuality) isolated.push('PATROL-Q1');
+    if (patrolCharge && !patrolCharge.engaged) {
+      const { best } = patrolCharge.reserve();
+      if (!best || best.marginPercent <= 0) stranded.push('PATROL-Q1');
+    }
+  }
+  return { units, telemetry, mesh: { isolatedNodes: isolated }, strandedIds: stranded };
+}
+if (interventionsOn) {
+  logger.interventionAt = () => (interventions ? [interventions.criticalCount, interventions.warningCount, interventions.advisoryCount, interventions.flags[0]?.score ?? -1, Math.round((interventionSpan?.ratio ?? 0) * 100)] : [0, 0, 0, -1, 0]);
+}
+function updateInterventions(dt) {
+  if (!interventionsOn) return;
+  interventionClock += dt;
+  if (interventions && interventionClock < 1) return;
+  interventionClock = 0;
+  const input = interventionInput();
+  const next = evaluateInterventionQueue(input);
+  for (const e of interventionEdges(interventions, next)) {
+    const f = e.flag;
+    logger.event('intervention', { edge: e.edge, unit: f.unitId, reason: f.reason, severity: f.severity, ...(e.from ? { from: e.from } : {}), title: f.title, detail: f.detail, score: f.score });
+    if (e.edge !== 'CLEARED' && f.severity === 'critical') hud.toast(`개입 필요 · ${f.unitName}`, 'warn', `${f.title} · ${f.detail}`);
+  }
+  interventions = next;
+  interventionSpan = spanOfControlLoad(next, input.units.length);
+}
 let contactClockMs = 0;
 let contactBeacon = null;
 const contactLink = () => {
@@ -1696,7 +1758,27 @@ const wristMenu = new WristMenu({
   },
 });
 
-for (const p of [capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, aarPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu]) {
+// 개입 대기열: the queue, with the one action this app has for each row.
+const interventionPanel = new InterventionPanel({
+  get: () => (interventions ? { queue: interventions, span: interventionSpan, units: interventionInput().units.length } : null),
+  actionFor: (g) => {
+    if (g.unitId === 'OPERATOR' && safety?.estop.engaged) return { label: '비상 정지 해제' };
+    if (g.unitId === 'PATROL-Q1' && patrolCharge && !patrolCharge.engaged && g.flags.some((f) => f.reason === 'BATTERY' || f.reason === 'CHARGE_UNREACHABLE')) return { label: '충전 보내기' };
+    return null;
+  },
+  onAction: (unitId) => {
+    if (unitId === 'OPERATOR') return safetyStop();
+    if (unitId === 'PATROL-Q1') {
+      const ok = patrolCharge?.dispatch('OPERATOR');
+      logger.event('intervention', { edge: 'ACTION', unit: unitId, action: 'charge', ok: !!ok });
+      if (!ok) hud.toast('충전 보내기 불가', 'warn', '이미 충전 중이거나 다른 임무 중 · 또는 목표 잔량 이상');
+      return !!ok;
+    }
+    return false;
+  },
+});
+
+for (const p of [capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, aarPanel, interventionPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu]) {
   spatial.add(p);
 }
 SLOT.card = { angle: 0.74, dist: 1.3, dy: 0.02 };
@@ -1704,6 +1786,7 @@ SLOT.quests = { angle: -0.74, dist: 1.3, dy: 0.02 };
 SLOT.coverage = { angle: 0.38, dist: 1.34, dy: 0.06 };
 SLOT.incidents = { angle: -0.38, dist: 1.36, dy: 0.06 };
 SLOT.aar = { angle: -0.38, dist: 1.36, dy: 0.06 };
+SLOT.interventions = { angle: 0.38, dist: 1.3, dy: 0.04 };
 // The windows are painted at a fraction of their design resolution in a
 // headset (`panelPx` in the profile): the profile's own listener runs first,
 // so `active` is already the headset's by the time this reads it.
@@ -3265,6 +3348,7 @@ engine.add((dt, t) => {
   });
   P('proximity', () => updateProximity(dt));
   P('energy+localization', () => updateEnergy(dt));
+  P('interventions', () => updateInterventions(dt));
   capturePanel.status.task = tasks.active?.spec.title || '';
   dataWall.update(dt, {
     ...logger.totals,
@@ -3851,7 +3935,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, perception: () => perception, detectionMemory: () => detectionMemory, prof, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, perception: () => perception, detectionMemory: () => detectionMemory, interventions: () => interventions, prof, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,
@@ -3871,7 +3955,7 @@ window.AAF = {
     setTest(fn) { walkTest = fn; },
     get bounds() { return walkBounds; },
   },
-  panels: { capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, aarPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu },
+  panels: { capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, aarPanel, interventionPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu },
   // The packaging layer: cards, the bounty board, the session's identity.
   quests, session, cards: { session: () => buildSessionCard(cardContext()), episode: (ep) => buildEpisodeCard(ep, cardContext()) },
 };
