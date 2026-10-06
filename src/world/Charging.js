@@ -32,10 +32,16 @@
  * the nearest point of the twin's ring in the clearing (never the centre, where
  * the works stand) with 3 m of open ground round it.
  *
+ * The pack ages (`Energy.js`, the twin's Wang et al. model): an aged pack
+ * holds fewer kWh, so the same trip is more of it and the reserve trips
+ * sooner; charge throughput wears it like discharge does; every plan says
+ * what its charge would cost the pack's life, and every charge records what
+ * it did.
+ *
  * Pure: no three.js, no DOM, no clock.
  */
 
-import { CHASSIS, PACKS, packWh } from './Energy.js';
+import { CHASSIS, PACKS, packWh, usableWh, createPackHealth, stepPackHealth, chargeDegradationCost } from './Energy.js';
 import { SURFACES } from './FieldAnalysis.js';
 
 const GRAVITY = 9.81;
@@ -95,9 +101,9 @@ export function stepPackTemperature(id, tempC, powerKw, ambientC, dt) {
   return tempC + ((heat - cool) * dt) / (cap * PACK_THERMAL_MASS_J_PER_K_PER_KWH);
 }
 
-/** Minutes from one charge to another at the acceptance curve, one point at a time. */
-export function chargeMinutes(id, from, to, limitKw, tempC = 25) {
-  const kwh = packKwh(id);
+/** Minutes from one charge to another at the acceptance curve, one point at a time (a point of an aged pack is fewer kWh). */
+export function chargeMinutes(id, from, to, limitKw, tempC = 25, health = null) {
+  const kwh = usableWh(id, health) / 1000;
   let min = 0;
   for (let soc = clamp(from, 0, 100); soc < clamp(to, 0, 100); soc += 1) {
     const kw = Math.min(limitKw, chargeAcceptanceKw(id, soc, tempC));
@@ -295,14 +301,17 @@ export function rankStations(unit, fields, busyBays = () => 0, tempC = 25) {
     const onPad = Math.hypot(unit.x - s.x, unit.z - s.z) <= s.engageRadiusM;
     const cost = onPad ? { wh: 0, seconds: 0 } : f.costFrom(unit.x, unit.z);
     if (!cost) continue;
-    const costPercent = (cost.wh / packWh(unit.kind)) * 100;
+    const costPercent = (cost.wh / usableWh(unit.kind, unit.health)) * 100;
     const margin = unit.soc - costPercent;
     if (margin <= 0 && !onPad) continue;
     const target = s.kind === 'OPPORTUNITY' ? POLICY.opportunityCeilingPercent : POLICY.depotCeilingPercent;
     const limit = Math.min(s.bayPowerKw, s.supplyKw);
-    const charge = chargeMinutes(unit.kind, Math.max(0, margin), target, limit, tempC);
+    const charge = chargeMinutes(unit.kind, Math.max(0, margin), target, limit, tempC, unit.health);
+    // What this plan's charge costs the pack's life, at the rate this bay would deliver.
+    const cRate = Math.min(limit, chargeAcceptanceKw(unit.kind, Math.max(0, margin), tempC)) / packKwh(unit.kind);
+    const degradationPercent = chargeDegradationCost(unit.kind, unit.health ?? createPackHealth(), Math.max(0, margin), target, cRate, tempC);
     const wait = busyBays(s.id) >= s.bays ? charge : 0;
-    out.push({ station: s, onPad, costPercent, marginPercent: margin, travelMinutes: cost.seconds / 60, waitMinutes: wait, chargeMinutes: charge, totalMinutes: cost.seconds / 60 + wait + charge, targetPercent: target, limitKw: limit });
+    out.push({ station: s, onPad, costPercent, marginPercent: margin, travelMinutes: cost.seconds / 60, waitMinutes: wait, chargeMinutes: charge, totalMinutes: cost.seconds / 60 + wait + charge, targetPercent: target, limitKw: limit, degradationPercent });
   }
   out.sort((a, b) => a.totalMinutes - b.totalMinutes || (a.station.id < b.station.id ? -1 : 1));
   return out;
@@ -342,15 +351,16 @@ export class ChargeController {
   /** The figure the trigger reads: charge left over the cheapest trip to a station. */
   reserve() {
     const p = this.io.position();
-    const r = rankStations({ kind: this.kind, soc: this.io.soc(), x: p.x, z: p.z }, this.io.fields(), () => 0, this.packTempC ?? this.io.ambientC());
+    const r = rankStations({ kind: this.kind, soc: this.io.soc(), x: p.x, z: p.z, health: this.io.health?.() }, this.io.fields(), () => 0, this.packTempC ?? this.io.ambientC());
     let best = null;
     for (const x of r) if (!best || x.marginPercent > best.marginPercent) best = x;
     return { best, ranked: r };
   }
 
   _open(rank, trigger, path) {
-    this.session = { state: 'EN_ROUTE', trigger, station: rank.station, targetPercent: rank.targetPercent, limitKw: rank.limitKw, startPercent: this.io.soc(), deliveredKwh: 0, chargeS: 0, peakTempC: this.packTempC ?? this.io.ambientC() };
-    this.io.onEvent({ kind: 'OPENED', trigger, station: rank.station.id, name: rank.station.name, soc: Math.round(this.io.soc() * 10) / 10, trip_pct: Math.round(rank.costPercent * 10) / 10, margin_pct: Math.round(rank.marginPercent * 10) / 10, total_min: Math.round(rank.totalMinutes * 10) / 10 });
+    const h0 = this.io.health?.()?.healthFraction ?? 1;
+    this.session = { state: 'EN_ROUTE', trigger, station: rank.station, targetPercent: rank.targetPercent, limitKw: rank.limitKw, startPercent: this.io.soc(), deliveredKwh: 0, chargeS: 0, peakTempC: this.packTempC ?? this.io.ambientC(), health0: h0, ah: 0, ahT: 0 };
+    this.io.onEvent({ kind: 'OPENED', trigger, station: rank.station.id, name: rank.station.name, soc: Math.round(this.io.soc() * 10) / 10, trip_pct: Math.round(rank.costPercent * 10) / 10, margin_pct: Math.round(rank.marginPercent * 10) / 10, total_min: Math.round(rank.totalMinutes * 10) / 10, health_pct: Math.round(h0 * 10000) / 100, plan_fade_pct: rank.degradationPercent != null ? Number(rank.degradationPercent.toPrecision(3)) : null });
     if (path) this.io.go(path, 'charge');
   }
 
@@ -416,14 +426,25 @@ export class ChargeController {
     }
     if (s.state === 'CHARGING') {
       const kw = Math.min(s.limitKw, chargeAcceptanceKw(this.kind, io.soc(), this.packTempC));
-      const pct = ((kw * dt) / 3600 / packKwh(this.kind)) * 100;
+      const pct = ((kw * dt) / 3600 / (usableWh(this.kind, io.health?.()) / 1000)) * 100;
       io.addSoc(pct);
       s.deliveredKwh += (kw * dt) / 3600;
+      // The charge wears the pack: fold its ampere-hours in every few seconds.
+      if (io.health && io.setHealth) {
+        s.ah += (kw * 1000 * dt) / PACKS[this.kind].voltageV / 3600;
+        s.ahT += dt;
+        if (s.ahT >= 5) {
+          io.setHealth(stepPackHealth(this.kind, io.health(), { ampereHours: s.ah, cRate: kw / packKwh(this.kind), temperatureC: this.packTempC, depthOfDischarge: (100 - s.startPercent) / 100 }));
+          s.ah = 0;
+          s.ahT = 0;
+        }
+      }
       s.chargeS += dt;
       this.packTempC = stepPackTemperature(this.kind, this.packTempC, kw, amb, dt);
       s.peakTempC = Math.max(s.peakTempC, this.packTempC);
       if (io.soc() >= s.targetPercent || kw <= 0) {
-        io.onEvent({ kind: 'COMPLETED', station: s.station.id, soc: Math.round(io.soc() * 10) / 10, delivered_kwh: Math.round(s.deliveredKwh * 1000) / 1000, minutes: Math.round((s.chargeS / 60) * 10) / 10, peak_temp_c: Math.round(s.peakTempC * 10) / 10 });
+        const h1 = io.health?.()?.healthFraction ?? 1;
+        io.onEvent({ kind: 'COMPLETED', station: s.station.id, soc: Math.round(io.soc() * 10) / 10, delivered_kwh: Math.round(s.deliveredKwh * 1000) / 1000, minutes: Math.round((s.chargeS / 60) * 10) / 10, peak_temp_c: Math.round(s.peakTempC * 10) / 10, health_pct: Math.round(h1 * 10000) / 100, session_fade_pct: Number(((s.health0 - h1) * 100).toPrecision(3)) });
         s.state = 'RETURNING';
         io.home();
       }

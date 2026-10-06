@@ -972,6 +972,8 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
     fields: () => fields,
     soc: () => meter.socPct,
     addSoc: (p) => (meter.socPct = Math.min(100, meter.socPct + p)),
+    health: () => meter.health,
+    setHealth: (h) => (meter.health = h),
     position: () => ({ x: q.x, z: q.z }),
     go: (p) => act.dispatch(q.id, p, null),
     home: () => {
@@ -1001,6 +1003,27 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   const done = events.find((e) => e.kind === 'COMPLETED');
   check('it charges on the curve to the release target and goes back to its round', kinds === 'OPENED > ARRIVED > STARTED > COMPLETED > RETURNED' && done.soc >= Ch.POLICY.depotCeilingPercent && !q.mission && !ctl.engaged, `${kinds} · ${done?.soc}% after ${done?.minutes} min, ${done?.delivered_kwh} kWh, ${(t / 60).toFixed(0)} min field time`);
   check('the pack warmed while it charged, and stayed in its window', done.peak_temp_c > 20 && done.peak_temp_c < 40, `${done?.peak_temp_c} C peak`);
+  check('the plan priced its charge in pack life, and the charge recorded what it took', opened.plan_fade_pct > 0 && done.session_fade_pct > 0 && done.health_pct < 100, `plan ${opened.plan_fade_pct} % (the charge), session took ${done.session_fade_pct} %p (trip + charge) -> ${done.health_pct} %`);
+}
+
+/* ---- the pack's life: the twin's Wang et al. fade ----------------------- */
+{
+  const E = await import('../src/world/Energy.js');
+  const Ch = await import('../src/world/Charging.js');
+  const fade = (c, cr = 0.5, t = 25, d = 1) => E.capacityFadePercent({ equivalentFullCycles: c, cRate: cr, temperatureC: t, depthOfDischarge: d });
+  check('wear is sublinear in throughput: three times the cycling, about 1.8 times the fade', Math.abs(fade(6000) / fade(2000) - Math.pow(3, 0.55)) < 1e-9, `${fade(2000).toFixed(2)} % at 2000 cycles`);
+  check('hot and fast wears a pack harder than cool and slow', fade(2000, 2, 45) > 2 * fade(2000), `x${(fade(2000, 2, 45) / fade(2000)).toFixed(2)}`);
+  check('a new pack has lost nothing, and health never reads below half', fade(0) === 0 && E.agedPackHealth('QUADRUPED', 1e9).healthFraction === 0.5);
+  const h = E.createPackHealth();
+  const topUp = E.chargeDegradationCost('QUADRUPED', h, 40, 70, 0.5, 25);
+  const deep = E.chargeDegradationCost('QUADRUPED', h, 10, 100, 1.5, 40);
+  check('a slow mid-band top-up costs the pack far less than a deep, fast, hot charge (기회충전)', deep > 3 * topUp, `${topUp.toExponential(2)} vs ${deep.toExponential(2)} %`);
+  const aged = E.agedPackHealth('QUADRUPED', 6000);
+  check('an aged pack holds less, so the same energy is more of it', aged.healthFraction < 0.95 && E.usableWh('QUADRUPED', aged) < E.packWh('QUADRUPED') && Ch.chargeMinutes('QUADRUPED', 20, 80, 11, 25, aged) < Ch.chargeMinutes('QUADRUPED', 20, 80, 11), `${(aged.healthFraction * 100).toFixed(1)} % health after 6000 cycles`);
+  const mFresh = new E.EnergyMeter('QUADRUPED');
+  const mOld = new E.EnergyMeter('QUADRUPED', { health: aged });
+  for (const m of [mFresh, mOld]) for (let i = 0; i < 300; i++) m.step(0.1, 480 + i * 0.1, 10, (x, z) => field.groundY(x, z));
+  check('...and discharging it drains the gauge faster, and wears it', 100 - mOld.socPct > 100 - mFresh.socPct && mFresh.health.ampereHourThroughput > 0 && mFresh.health.healthFraction < 1, `${(100 - mFresh.socPct).toFixed(3)} vs ${(100 - mOld.socPct).toFixed(3)} %p`);
 }
 
 /* ---- detections: the twin's projection, against a known camera --------- */

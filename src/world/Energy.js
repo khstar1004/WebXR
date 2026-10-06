@@ -128,6 +128,105 @@ export function routeEnergy(field, points, platformId, surfaceAt = (x, z) => fie
   return out;
 }
 
+/* ---- the pack's life: Wang et al. (2011), as the twin states it -------- */
+
+/**
+ * Capacity fade, the twin's `battery-model.ts` port of Wang et al., "Cycle-life
+ * model for graphite-LiFePO4 cells", J. Power Sources 196 (2011) 3942:
+ *
+ *   Q_loss[%] = B(DoD) . exp[(-31 700 + 370.3 C) / (R T)] . Ah^0.55
+ *
+ * Throughput wears the pack and it is sublinear (three times the cycling is
+ * about 1.8 times the fade); C-rate and temperature accelerate it through the
+ * Arrhenius term; depth of discharge sets B. The exponent and the Arrhenius
+ * constants are the paper's; B against depth is the twin's table, kept so
+ * the field and the console age a pack alike. Note the twin's comment says
+ * that table puts a pack at 80 % after about two thousand full-depth
+ * equivalents; its numbers give 94.6 % there (0.5C, 25 C) -- the code, not
+ * the comment, is what is ported. Ah is one 2.2 Ah reference cell's
+ * throughput, counted as equivalent full cycles, so a big pack is not read as
+ * a worn one.
+ */
+const GAS_CONSTANT = 8.314;
+export const CAPACITY_FADE_EXPONENT = 0.55;
+export const CAPACITY_FADE_ACTIVATION_J_PER_MOL = 31700;
+export const CAPACITY_FADE_C_RATE_COEFFICIENT = 370.3;
+export const REFERENCE_CELL_CAPACITY_AH = 2.2;
+const FADE_PRE_EXPONENTIAL = [
+  [0.1, 31630],
+  [0.2, 21681],
+  [0.5, 12934],
+  [0.8, 15512],
+  [1, 17800],
+];
+
+export function fadePreExponential(dod) {
+  const d = clamp(dod, 0, 1);
+  if (d <= FADE_PRE_EXPONENTIAL[0][0]) return FADE_PRE_EXPONENTIAL[0][1];
+  for (let i = 1; i < FADE_PRE_EXPONENTIAL.length; i++) {
+    const [d0, b0] = FADE_PRE_EXPONENTIAL[i - 1];
+    const [d1, b1] = FADE_PRE_EXPONENTIAL[i];
+    if (d <= d1) return b0 + ((b1 - b0) * (d - d0)) / (d1 - d0);
+  }
+  return FADE_PRE_EXPONENTIAL.at(-1)[1];
+}
+
+/** Percent of nominal capacity lost. */
+export function capacityFadePercent({ equivalentFullCycles, cRate, temperatureC, depthOfDischarge }) {
+  const cycles = Math.max(0, equivalentFullCycles || 0);
+  if (cycles <= 0) return 0;
+  const kelvin = clamp(temperatureC ?? 25, -40, 90) + 273.15;
+  const exponent = (-CAPACITY_FADE_ACTIVATION_J_PER_MOL + CAPACITY_FADE_C_RATE_COEFFICIENT * clamp(cRate ?? 0.5, 0, 10)) / (GAS_CONSTANT * kelvin);
+  return fadePreExponential(depthOfDischarge ?? 0.5) * Math.exp(exponent) * Math.pow(cycles * REFERENCE_CELL_CAPACITY_AH, CAPACITY_FADE_EXPONENT);
+}
+
+/** What a pack has been through; means are throughput-weighted. */
+export function createPackHealth(over = {}) {
+  return { ampereHourThroughput: 0, equivalentFullCycles: 0, meanCRate: 0.5, meanTemperatureC: 25, meanDepthOfDischarge: 0.5, healthFraction: 1, ...over };
+}
+
+/**
+ * Fold one stretch of use into a pack's history. Throughput-weighted, not
+ * time-weighted: a pack parked a month and fast-charged an hour was worn by
+ * the hour. Health is floored at 0.5, as the twin floors it.
+ */
+export function stepPackHealth(id, health, { ampereHours, cRate, temperatureC, depthOfDischarge }) {
+  const ah = Math.max(0, ampereHours || 0);
+  if (ah <= 0) return health;
+  const total = health.ampereHourThroughput + ah;
+  const blend = (prev, v, fb) => (prev * health.ampereHourThroughput + clamp(Number.isFinite(v) ? v : fb, 0, 200) * ah) / total;
+  const meanCRate = blend(health.meanCRate, cRate, 0.5);
+  const meanTemperatureC = blend(health.meanTemperatureC, temperatureC, 25);
+  const meanDepthOfDischarge = clamp(blend(health.meanDepthOfDischarge, depthOfDischarge, 0.5), 0, 1);
+  const equivalentFullCycles = total / (PACKS[id].capacityAh * 2);
+  const fade = capacityFadePercent({ equivalentFullCycles, cRate: meanCRate, temperatureC: meanTemperatureC, depthOfDischarge: meanDepthOfDischarge });
+  return { ampereHourThroughput: total, equivalentFullCycles, meanCRate, meanTemperatureC, meanDepthOfDischarge, healthFraction: clamp(1 - fade / 100, 0.5, 1) };
+}
+
+/** A pack that has already been through `cycles` full equivalents (`?patrolCycles=`). */
+export function agedPackHealth(id, cycles, { cRate = 0.5, temperatureC = 25, depthOfDischarge = 0.5 } = {}) {
+  return stepPackHealth(id, createPackHealth(), { ampereHours: Math.max(0, cycles) * PACKS[id].capacityAh * 2, cRate, temperatureC, depthOfDischarge });
+}
+
+/** Usable energy after ageing, Wh. */
+export const usableWh = (id, health) => packWh(id) * clamp(health?.healthFraction ?? 1, 0.01, 1);
+
+/**
+ * What one charge from `from` % to `to` % costs the pack's life, percent of
+ * nominal capacity: the twin's `chargeDegradationCost`, the figure the
+ * 기회충전 argument is settled in.
+ */
+export function chargeDegradationCost(id, health, from, to, cRate, temperatureC) {
+  const a = clamp(from, 0, 100);
+  const b = clamp(to, a, 100);
+  const ah = ((b - a) / 100) * PACKS[id].capacityAh * clamp(health.healthFraction, 0.01, 1);
+  if (ah <= 0) return 0;
+  const before = capacityFadePercent({ equivalentFullCycles: health.equivalentFullCycles, cRate: health.meanCRate, temperatureC: health.meanTemperatureC, depthOfDischarge: health.meanDepthOfDischarge });
+  const next = stepPackHealth(id, health, { ampereHours: ah, cRate, temperatureC, depthOfDischarge: (100 - a) / 100 });
+  const after = capacityFadePercent({ equivalentFullCycles: next.equivalentFullCycles, cRate: next.meanCRate, temperatureC: next.meanTemperatureC, depthOfDischarge: next.meanDepthOfDischarge });
+  return Math.max(0, after - before);
+}
+
 /**
  * The operator's robot's battery over a session, integrated from where the
  * body actually went. The operator stands in for the humanoid, so that is the
@@ -141,8 +240,13 @@ export function routeEnergy(field, points, platformId, surfaceAt = (x, z) => fie
  * pace, with no acceleration spike.
  */
 export class EnergyMeter {
-  constructor(platformId = 'HUMANOID', { socPct = 100, tau = 0.35 } = {}) {
+  constructor(platformId = 'HUMANOID', { socPct = 100, tau = 0.35, health = null, temperatureC = 25 } = {}) {
     this.platform = platformId;
+    /** The pack's history (`stepPackHealth`); an aged pack holds less, so each joule is more of it. */
+    this.health = health ?? createPackHealth();
+    this.temperatureC = temperatureC;
+    this._ah = 0;
+    this._ahT = 0;
     this.tau = tau;
     this.socPct = socPct;
     this.joules = 0;
@@ -213,7 +317,17 @@ export class EnergyMeter {
     this.joules += e.total;
     for (const t of Object.keys(this.terms)) this.terms[t] += e[t];
     this.powerW = e.total / span;
-    this.socPct = Math.max(0, this.socPct - socFraction(this.platform, e.total) * 100);
+    const frac = socFraction(this.platform, e.total) / clamp(this.health.healthFraction, 0.01, 1);
+    this.socPct = Math.max(0, this.socPct - frac * 100);
+    // Discharge wears the pack too: fold its ampere-hours in about once a second.
+    this._ah += e.total / PACKS[this.platform].voltageV / 3600;
+    this._ahT += span;
+    if (this._ahT >= 1) {
+      const cRate = this._ah / this._ahT * 3600 / PACKS[this.platform].capacityAh;
+      this.health = stepPackHealth(this.platform, this.health, { ampereHours: this._ah, cRate, temperatureC: this.temperatureC, depthOfDischarge: (100 - this.socPct) / 100 });
+      this._ah = 0;
+      this._ahT = 0;
+    }
   }
 
   get wh() {
@@ -232,6 +346,7 @@ export class EnergyMeter {
       platform: this.platform,
       wh: r(this.wh),
       soc_pct: Math.round(this.socPct * 10) / 10,
+      health_pct: Math.round(this.health.healthFraction * 10000) / 100,
       distance_m: Math.round(this.distanceM * 10) / 10,
       terms_wh: Object.fromEntries(Object.entries(this.terms).map(([k, v]) => [k, r(v / 3600)])),
     };

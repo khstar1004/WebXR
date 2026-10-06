@@ -68,7 +68,7 @@ import { SyntheticCapture } from './viz/SyntheticCapture.js';
 import { ContactMonitor, CONTACT_KO, ACTION_KO } from './world/LostComms.js';
 import { ActorSystem, ACTOR_KINDS } from './world/Actors.js';
 import { ProximityMonitor, LEVEL_KO } from './world/Proximity.js';
-import { EnergyMeter } from './world/Energy.js';
+import { EnergyMeter, agedPackHealth } from './world/Energy.js';
 import { LocalizationTracker, tractionDemand, SOURCE_KO } from './world/Localization.js';
 import { CasualtyDrill, casualtyBanner } from './world/Casualty.js';
 import { makeLabel } from './world/materials.js';
@@ -897,7 +897,14 @@ function updateProximity(dt) {
  * the operator authorises, the twin's route server lays the way, and arrival
  * is measured. The patrol robot keeps its own battery for the 25 % rule.
  */
-const patrolMeter = actors?.get('PATROL-Q1') ? new EnergyMeter('QUADRUPED', { socPct: Math.min(100, Math.max(1, Number(new URLSearchParams(location.search).get('patrolSoc')) || 100)) }) : null;
+// `?patrolCycles=` gives the patrol robot a pack that has already been through
+// that many full equivalents (the twin's Wang et al. fade): it holds less.
+const patrolMeter = actors?.get('PATROL-Q1')
+  ? new EnergyMeter('QUADRUPED', {
+    socPct: Math.min(100, Math.max(1, Number(new URLSearchParams(location.search).get('patrolSoc')) || 100)),
+    health: agedPackHealth('QUADRUPED', Math.max(0, Number(new URLSearchParams(location.search).get('patrolCycles')) || 0)),
+  })
+  : null;
 let casualtyClockMs = 0;
 const casualty = actors && terrain?.analysis
   ? new CasualtyDrill({
@@ -950,6 +957,8 @@ const patrolCharge = patrolMeter && chargingStations.length
     fields: chargeFieldsNow,
     soc: () => patrolMeter.socPct,
     addSoc: (pct) => (patrolMeter.socPct = Math.min(100, patrolMeter.socPct + pct)),
+    health: () => patrolMeter.health,
+    setHealth: (h) => (patrolMeter.health = h),
     position: () => {
       const q = actors.get('PATROL-Q1');
       return { x: q.x, z: q.z };
@@ -969,7 +978,7 @@ const patrolCharge = patrolMeter && chargingStations.length
       logger.event('charge', { unit: 'PATROL-Q1', ...e });
       if (e.kind === 'RETURNED') actors.release('PATROL-Q1');
       if (e.kind === 'OPENED') hud.toast(`순찰 사족로봇 충전 · ${e.name}`, 'info', `잔량 ${e.soc}% · 복귀 비용 ${e.trip_pct}%p · ${e.trigger === 'RESERVE' ? '복귀 한계' : e.trigger}`);
-      if (e.kind === 'COMPLETED') hud.toast('순찰 사족로봇 충전 완료', 'ok', `${e.soc}% · ${e.delivered_kwh} kWh · ${e.minutes}분`);
+      if (e.kind === 'COMPLETED') hud.toast('순찰 사족로봇 충전 완료', 'ok', `${e.soc}% · ${e.delivered_kwh} kWh · ${e.minutes}분 · 팩 수명 −${e.session_fade_pct}%p (잔존 ${e.health_pct}%)`);
     },
   })
   : null;
@@ -1038,7 +1047,10 @@ function updateCasualty(dt) {
   if (!casualty) return;
   casualtyClockMs += dt * 1000;
   const q = actors.get('PATROL-Q1');
-  if (patrolMeter && q) patrolMeter.step(dt, q.x, q.z, (x, z) => terrain.groundY(x, z), (x, z) => terrain.surfaceAt(x, z));
+  if (patrolMeter && q) {
+    patrolMeter.temperatureC = patrolCharge?.packTempC ?? terrain.weather?.temperatureC ?? 25;
+    patrolMeter.step(dt, q.x, q.z, (x, z) => terrain.groundY(x, z), (x, z) => terrain.surfaceAt(x, z));
+  }
   patrolCharge?.step(dt);
   const changed = casualty.step(casualtyClockMs);
   if (changed) casualtyRecord('arrive', changed);
