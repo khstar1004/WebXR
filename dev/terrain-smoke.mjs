@@ -1090,6 +1090,64 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('the summary is versioned with the taxonomy', sum.taxonomy_version === '1.0.0' && sum.worst === 'CRITICAL' && sum.count === spans.length);
 }
 
+/* ---- perception: the twin's tracker and stream health ------------------- */
+{
+  const P = await import('../src/viz/Perception.js');
+  const s100 = P.sampleStreams({ linkQuality: 100, speedMps: 0, frameIndex: 1 });
+  const s25 = P.sampleStreams({ linkQuality: 25, speedMps: 0, frameIndex: 1 });
+  const fast = P.sampleStreams({ linkQuality: 90, speedMps: 2, frameIndex: 1 });
+  const by = (s, id) => s.find((x) => x.id === id);
+  check('streams are nominal on a full link and lost under their own floors', s100.every((x) => x.status === 'nominal') && by(s25, 'lidar-360').status === 'lost' && by(s25, 'rgb-front').status !== 'lost' && by(s25, 'thermal').status !== 'lost');
+  check('motion costs the compressed cameras more than the LiDAR', by(fast, 'rgb-front').bitrateMbps / 6.2 < by(fast, 'lidar-360').bitrateMbps / 9.6);
+  // A contact seen for a second, then lost.
+  let f = P.createPerceptionFrame();
+  const c = { id: 'SQD-1', className: 'PERSON', rangeM: 12, bearingDeg: 5, relativeSpeedMps: 0, quality: 0.8 };
+  const states = [];
+  for (let i = 0; i < 10; i++) {
+    f = P.stepPerception(f, { contacts: [c], linkQuality: 90, speedMps: 0 }, 0.1);
+    states.push(f.tracks[0].state);
+  }
+  const conf = f.tracks[0].confidence;
+  check('a new track is NEW for its first 0.6 s, then TRACKED, and grows toward its ceiling', states[0] === 'NEW' && states[5] === 'NEW' && states[6] === 'TRACKED' && conf > 0.6 && conf <= 0.82 + 1e-9, `${conf.toFixed(2)} after 1 s`);
+  let coastFrames = 0;
+  let lost = null;
+  for (let i = 0; i < 40 && !lost; i++) {
+    const next = P.stepPerception(f, { contacts: [], linkQuality: 90, speedMps: 0 }, 0.1);
+    lost = P.trackEdges(f, next).find((e) => e.kind === 'LOST');
+    f = next;
+    if (f.tracks[0]?.state === 'COASTING') coastFrames++;
+  }
+  check('unseen, it coasts with falling confidence, then is dropped', coastFrames > 3 && coastFrames <= P.MAX_COAST_FRAMES && lost?.id === 'SQD-1', `${coastFrames} coasted frames`);
+  let poor = P.createPerceptionFrame();
+  for (let i = 0; i < 30; i++) poor = P.stepPerception(poor, { contacts: [c], linkQuality: 20, speedMps: 0 }, 0.1);
+  check('over a poor link a track never gets as sure', poor.tracks[0].confidence < conf * 0.5, `${poor.tracks[0].confidence.toFixed(2)} at link 20`);
+
+  // On the field: the patrol robot ahead of a camera, seen; behind a wall, not.
+  const THREE = await import('three');
+  const { ActorSystem } = await import('../src/world/Actors.js');
+  const live = new TerrainSite({}, { ...YANGPYEONG, stations: YANGPYEONG.stations.map((s) => ({ ...s })) });
+  live.field = field;
+  live.meta = meta;
+  live._prepareGround();
+  live._buildMask();
+  live._buildAnalysis();
+  const act = new ActorSystem(live, { deconflict: false });
+  act.update(10);
+  const q = act.get('PATROL-Q1');
+  const ex = q.x + Math.sin(q.yaw) * 8;
+  const ez = q.z + Math.cos(q.yaw) * 8;
+  const cam = new THREE.PerspectiveCamera(70, 1.6, 0.05, 500);
+  cam.position.set(ex, field.groundY(ex, ez) + 1.6, ez);
+  cam.lookAt(q.x, field.groundY(q.x, q.z) + 0.3, q.z);
+  cam.updateMatrixWorld(true);
+  const fwd = cam.getWorldDirection(new THREE.Vector3());
+  const eye = { x: ex, z: ez, yaw: Math.atan2(fwd.x, fwd.z), viewProjection: new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).elements };
+  const seen = P.observeActors(act.actors, eye, () => true, 90);
+  const hidden = P.observeActors(act.actors, eye, () => false, 90);
+  const qo = seen.find((o) => o.id === 'PATROL-Q1');
+  check('the patrol robot 8 m ahead of the camera is observed, dead ahead, with a detector score', !!qo && Math.abs(qo.rangeM - 8) < 0.5 && Math.abs(qo.bearingDeg) < 3 && qo.quality > 0 && qo.className === 'ROBOT' && !hidden.length, qo ? `${qo.rangeM.toFixed(1)} m, ${qo.bearingDeg.toFixed(1)} deg, q ${qo.quality.toFixed(2)}` : 'unseen');
+}
+
 /* ---- detections: the twin's projection, against a known camera --------- */
 {
   const THREE = await import('three');

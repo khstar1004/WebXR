@@ -72,6 +72,8 @@ import { EnergyMeter, agedPackHealth } from './world/Energy.js';
 import { LocalizationTracker, tractionDemand, SOURCE_KO } from './world/Localization.js';
 import { CasualtyDrill, casualtyBanner } from './world/Casualty.js';
 import { SafetyMonitor, zonesInFrame } from './world/Safety.js';
+import { createPerceptionFrame, stepPerception, observeActors, trackEdges, TRACK_STATE_CODES, STREAM_STATUS_CODES } from './viz/Perception.js';
+import { lineOfSight, VISUAL_FOLIAGE_OPAQUE_M } from './world/FieldAnalysis.js';
 import { ribbonGeometry } from './world/Wayfinding.js';
 import { makeLabel } from './world/materials.js';
 import { deriveChargingStations, energyFieldTo, ChargeController } from './world/Charging.js';
@@ -1115,6 +1117,59 @@ function safetyStop() {
   logger.event('safety', { edge: r.cleared ? 'ESTOP_RELEASED' : 'ESTOP_REFUSED', reason: r.reason });
   hud.toast(r.cleared ? '비상 정지 해제' : '비상 정지 해제 불가', r.cleared ? 'ok' : 'warn', r.reason);
   return true;
+}
+/*
+ * The operator's robot's perception (`viz/Perception.js`, the twin's
+ * perception stack): a 10 Hz tracker over the moving actors this camera can
+ * really see -- in range, framed, and with the ground and the wood leaving
+ * the line open -- and the camera streams' health over the link it has.
+ * Tracks and stream state go in every frame; a track appearing or dropped is
+ * an event.
+ */
+let perception = terrain?.analysis && actors ? createPerceptionFrame() : null;
+let perceptionClock = 0;
+let perceptionTime = 0;
+const perceptionSeen = new Map();
+const PERCEPTION_HZ = 10;
+if (perception) {
+  logger.perceptionAt = () => [
+    perception.tracks.map((t) => [ACTOR_KINDS[actors.get(t.id)?.kind]?.code ?? -1, TRACK_STATE_CODES[t.state], Math.round(t.confidence * 100), Math.round(t.rangeM * 10), Math.round(t.bearingDeg)]),
+    (() => {
+      const s = perception.streams;
+      const rgb = s.find((x) => x.id === 'rgb-front');
+      const lidar = s.find((x) => x.id === 'lidar-360');
+      return [STREAM_STATUS_CODES[rgb.status], rgb.fps, Math.round(rgb.latencyMs), STREAM_STATUS_CODES[lidar.status]];
+    })(),
+  ];
+}
+function updatePerception(dt) {
+  if (!perception) return;
+  perceptionClock += dt;
+  perceptionTime += dt;
+  if (perceptionClock < 1 / PERCEPTION_HZ) return;
+  const step = perceptionClock;
+  perceptionClock = 0;
+  const cam = engine.camera;
+  cam.updateMatrixWorld();
+  const head = cam.getWorldPosition(new THREE.Vector3());
+  const fwd = cam.getWorldDirection(new THREE.Vector3());
+  const eye = {
+    x: head.x,
+    z: head.z,
+    yaw: Math.atan2(fwd.x, fwd.z),
+    viewProjection: new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).elements,
+  };
+  const a = terrain.analysis;
+  const eyeH = Math.max(0.3, head.y - terrain.groundY(head.x, head.z));
+  const clear = (from, to, h) => {
+    const los = lineOfSight(terrain.field, from, eyeH, to, h * 0.75, a.canopy, 0.5);
+    return !los.blocked && los.foliageM * a.foliage < VISUAL_FOLIAGE_OPAQUE_M;
+  };
+  const link = terrain.ewAt(head.x, head.z)?.effective ?? a.linkToRelay(head.x, head.z)?.quality ?? 100;
+  const contacts = observeActors(actors.actors, eye, clear, link, perceptionSeen, perceptionTime);
+  const next = stepPerception(perception, { contacts, linkQuality: link, speedMps: energy?._v ?? 0 }, step);
+  for (const e of trackEdges(perception, next)) logger.event('track', e);
+  perception = next;
 }
 let contactClockMs = 0;
 let contactBeacon = null;
@@ -3077,6 +3132,7 @@ engine.add((dt, t) => {
   if (actors) for (const ev of actors.update(dt)) logger.event('deconflict', ev);
   updateCasualty(dt);
   updateSafety();
+  updatePerception(dt);
   updateProximity(dt);
   updateEnergy(dt);
   capturePanel.status.task = tasks.active?.spec.title || '';
@@ -3665,7 +3721,7 @@ engine.on('modechange', (m) => {
 window.AAF = {
   engine, world, tasks, logger, factory, hands, hud, panel, capture, dataWall, props,
   atmosphere, site, siteId, terrain, groundAt, operator, thirdPerson, setThirdPerson,
-  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
+  spatial, annotations, multicam, synthetic, contact, actors, proximity, energy, localization, casualty, casualtyAction, patrolCharge, safety, safetyStop, perception: () => perception, demo, twin, openPanel, scenarioDirector, campaign, incidentReviews,
   // The lobby humanoid arrives from its own async load; read it late.
   get replay() { return replay; },
   replayEpisode,

@@ -99,6 +99,8 @@ const check = (name, ok, detail = '') => {
         g: [8.85, 2.5, 1],
         m: [0, 0, 1, 1, 84, 2, 23, 6, 68, 2, 57, 91, 88, 0, 79],
         en: [1250 + i * 3, 992, 1036],
+        tk: i < 25 ? [[0, 1, 78, 120, 4]] : [[0, 2, 40, 115, 4], [2, 0, 30, 300, -20]],
+        ps: [0, 30, 21, 0],
         lz: [i < 20 ? 211 : 1153, i < 20 ? 0 : 1, 2, i < 20 ? 0 : i - 19, 0],
         lc: i < 20 ? [0, 1, 1] : [2, 1, 0],
         px: i < 25 ? [0, 1, 1500, -1] : [3, 1, 180, 9],
@@ -144,12 +146,12 @@ const check = (name, ok, detail = '') => {
   const tev = (await readFile(path.join(out, 'meta', 'twin_events.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const codes = new Set(tev.map((r) => r.code));
   check("field episodes are cut into the console's event taxonomy", tev.length > 0 && tev.every((r) => r.taxonomy_version === '1.0.0' && r.episode_index >= 0) && codes.has('COM_LINK_DEGRADED') && codes.has('COM_LINK_LOST') && codes.has('MOB_COLLISION_RISK'), [...codes].join(' '));
-  check('the field context is declared as features', !!info.features['observation.terrain'] && info.features['observation.field']?.shape[0] === 28 && !!info.features['observation.env'] && info.synthetic?.samples === 2);
+  check('the field context is declared as features', !!info.features['observation.terrain'] && info.features['observation.field']?.shape[0] === 32 && !!info.features['observation.env'] && info.synthetic?.samples === 2);
   const csv = (await readFile(path.join(out, 'data', 'chunk-000', 'episode_000000.csv'), 'utf8')).split('\n');
   const head = csv[0].split(',');
   const row = csv[1].split(',');
   const col = (k) => row[head.indexOf(k)];
-  check('field columns carry the frame values', col('observation.terrain.slope_deg') === '2.5' && col('observation.field.trav_humanoid') === '0.91' && col('observation.field.trav_ugv') === '0' && col('observation.field.energy_wh') === '12.5' && col('observation.field.soc_pct') === '99.2' && col('observation.field.power_w') === '1036' && col('observation.field.loc_sigma_m') === '2.11' && col('observation.field.loc_source') === '0' && csv[25].split(',')[head.indexOf('observation.field.loc_source')] === '1' && col('observation.field.mobility_ugv') === '1' && col('observation.field.relay_link') === '84' && col('observation.field.gnss_hdop') === '2.3' && col('observation.env.lux') === '81000' && col('observation.field.ew_noise_rise_db') === '6.8' && col('observation.field.link_cause') === '2' && col('observation.field.link_effective') === '57' && col('observation.field.commands_delivered') === '1' && csv[25].split(',')[head.indexOf('observation.field.commands_delivered')] === '0' && col('observation.field.proximity_ttc_s') === '' && csv[27].split(',')[head.indexOf('observation.field.proximity_level')] === '3' && csv[27].split(',')[head.indexOf('observation.field.proximity_ttc_s')] === '0.9');
+  check('field columns carry the frame values', col('observation.terrain.slope_deg') === '2.5' && col('observation.field.trav_humanoid') === '0.91' && col('observation.field.trav_ugv') === '0' && col('observation.field.energy_wh') === '12.5' && col('observation.field.soc_pct') === '99.2' && col('observation.field.power_w') === '1036' && col('observation.field.loc_sigma_m') === '2.11' && col('observation.field.tracks_tracked') === '1' && col('observation.field.rgb_fps') === '30' && csv[27].split(',')[head.indexOf('observation.field.tracks_coasting')] === '1' && col('observation.field.loc_source') === '0' && csv[25].split(',')[head.indexOf('observation.field.loc_source')] === '1' && col('observation.field.mobility_ugv') === '1' && col('observation.field.relay_link') === '84' && col('observation.field.gnss_hdop') === '2.3' && col('observation.env.lux') === '81000' && col('observation.field.ew_noise_rise_db') === '6.8' && col('observation.field.link_cause') === '2' && col('observation.field.link_effective') === '57' && col('observation.field.commands_delivered') === '1' && csv[25].split(',')[head.indexOf('observation.field.commands_delivered')] === '0' && col('observation.field.proximity_ttc_s') === '' && csv[27].split(',')[head.indexOf('observation.field.proximity_level')] === '3' && csv[27].split(',')[head.indexOf('observation.field.proximity_ttc_s')] === '0.9');
 
   const index = (await readFile(path.join(out, 'meta', 'synthetic.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
   check('samples join to the nearest frame on the episode clock', index.length === 2 && index[0].frame_index === 12 && index[1].frame_index === 24, index.map((x) => `${x.timestamp}s -> frame ${x.frame_index}`).join(', '));

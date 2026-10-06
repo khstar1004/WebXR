@@ -64,6 +64,8 @@ export class ActionLogger {
     this.chargeAt = null;
     /** () => [safety posture 0 SAFE / 1 CAUTION / 2 UNSAFE / 3 STOPPED, critical count, warning count, nearest keep-out margin m x10, e-stops so far] (`Safety.js`). */
     this.safetyAt = null;
+    /** () => [tracks [[actor kind code, state 0 NEW / 1 TRACKED / 2 COASTING, confidence %, range m x10, bearing deg]], streams [front RGB status, fps, latency ms, LiDAR status]] (`viz/Perception.js`). */
+    this.perceptionAt = null;
     /** Optional `() => object`: live weather, visibility and scenario state. */
     this.environmentAt = null;
     // Running session totals -- the wall display reads these every frame, so
@@ -385,6 +387,12 @@ export class ActionLogger {
     if (this.chargeAt) frame.ch = this.chargeAt();
     // Where the robot stands against the training area's safety envelope.
     if (this.safetyAt) frame.sf = this.safetyAt();
+    // What the robot's perception is tracking, and how its camera streams are faring.
+    if (this.perceptionAt) {
+      const [tk, ps] = this.perceptionAt();
+      frame.tk = tk;
+      frame.ps = ps;
+    }
     if (this.environmentAt) frame.env = this.environmentAt();
     return frame;
   }
