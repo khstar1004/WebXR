@@ -282,6 +282,18 @@ export async function run() {
     check('...with the camera geometry spelled out', !!first && first.corners_px.length === 8 && first.cuboid.size.every((v) => v > 0.2), JSON.stringify(first?.cuboid));
   }
 
+  // The app's drawing on the world stays out of the training frames.
+  {
+    T.setLayer('mob:UGV');
+    await sleep(300);
+    const ov = S._overlays();
+    const tintOn = T._layerUniforms.uLayerK.value;
+    const ring = A.engine.scene.getObjectByName('keepout_zones');
+    S.capture({ width: 160, height: 100 });
+    check('analysis overlays, routes and keep-out rings are left out of RGB and labels, and come back after', ov.includes(T._layerGroup) && (!ring || ov.includes(ring)) && tintOn === 1 && T._layerUniforms.uLayerK.value === 1 && T._layerGroup.visible && (!ring || ring.visible), `${ov.length} overlays`);
+    T.setLayer(null);
+  }
+
   // More rigs, and the sensor-noised depth beside the clean one.
   const uav = S.capture({ width: 160, height: 100, rig: 'uav' });
   const up = uav.meta.camera.position;

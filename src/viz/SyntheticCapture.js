@@ -407,11 +407,28 @@ export class SyntheticCapture {
   }
 
   /** What every label pass leaves out: UI, overlays, particles, lines. */
+  /**
+   * The app's diagnostic overlays -- the analysis layer's places and pads,
+   * mission-route strips, keep-out rings and signs, the casualty marker. They
+   * are the console's drawing on the world, not the world, so neither the
+   * picture nor the labels carry them.
+   */
+  _overlays() {
+    const T = this.terrain;
+    const out = [];
+    if (T._layerGroup?.visible) out.push(T._layerGroup);
+    if (T._routeGroup?.visible) out.push(T._routeGroup);
+    const zones = this.engine.scene.getObjectByName('keepout_zones');
+    if (zones?.visible) out.push(zones);
+    for (const o of T.billboards || []) if (o.visible) out.push(o);
+    return out;
+  }
+
   _hidden() {
     const out = [];
     const T = this.terrain;
     for (const o of this.hide) if (o?.visible) out.push(o);
-    if (T._layerGroup?.visible) out.push(T._layerGroup);
+    out.push(...this._overlays());
     this.engine.scene.traverse((o) => {
       // The sky dome is a mesh, but it is the absence of a surface: void in
       // the labels and no hit in the depth.
@@ -464,8 +481,12 @@ export class SyntheticCapture {
     };
 
     // RGB, as the operator sees it but without the console floating in it.
-    const ui = this.hide.filter((o) => o?.visible);
+    // ...nor the analysis overlays, and not the layer's tint on the ground.
+    const ui = [...this.hide.filter((o) => o?.visible), ...this._overlays()];
     for (const o of ui) o.visible = false;
+    const tint = this.terrain._layerUniforms?.uLayerK;
+    const tintWas = tint?.value ?? 0;
+    if (tint) tint.value = 0;
     r.setRenderTarget(hdrRT);
     // Instances that were just given to the near/far sets are left out of
     // the first draw that uses their new buffers (seen under SwiftShader:
@@ -481,6 +502,7 @@ export class SyntheticCapture {
     this._out.render(r, rgbRT, hdrRT);
     const rgb = read(rgbRT);
     for (const o of ui) o.visible = true;
+    if (tint) tint.value = tintWas;
 
     // Label passes: no fog, no background, no particles, flat materials.
     const hidden = this._hidden();
