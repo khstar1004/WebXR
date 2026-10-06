@@ -55,6 +55,8 @@ import { QuestPanel } from './ui/xr/panels/QuestPanel.js';
 import { ConditionsPanel } from './ui/xr/panels/ConditionsPanel.js';
 import { CoveragePanel } from './ui/xr/panels/CoveragePanel.js';
 import { IncidentReviewPanel } from './ui/xr/panels/IncidentReviewPanel.js';
+import { AarPanel } from './ui/xr/panels/AarPanel.js';
+import { AarReviewStore } from './data/AarReview.js';
 import { QuestBoard } from './data/Quests.js';
 import { buildEpisodeCard, buildSessionCard, downloadCard, sessionSettings } from './data/DatasetCard.js';
 import { ScenarioDirector } from './data/ScenarioDirector.js';
@@ -796,6 +798,8 @@ hud.buildList(TASKS, tasks.records, (spec) => {
 
 const annotations = new AnnotationStore();
 const incidentReviews = new IncidentReviewStore();
+// The session's after-action review (the twin's aar-review): clips a person judges.
+const aarReviews = new AarReviewStore({ siteId });
 logger.annotate = (id) => annotations.metaFor(id);
 logger.incidentReviewFor = (id) => incidentReviews.exportEpisode(id);
 logger.incidentReviewSummary = (episodes) => incidentReviews.summary(episodes);
@@ -1506,6 +1510,27 @@ const incidentPanel = new IncidentReviewPanel({
     openPanel('annotate', true);
   },
 });
+// 임무 후검토: proposals off the recording, clips judged by a person, the
+// TC 25-20 narrative, the gates and a sign-off. The task family is the
+// episode's own task class; the episode's authored instruction is offered,
+// never filled in.
+const aarPanel = new AarPanel({
+  logger,
+  store: aarReviews,
+  actionOf: (ep) => (ep ? classOf(specOf(ep.task)) || classOf(ep.task) || null : null),
+  instructionOf: (id) => annotations.get(id)?.instruction || null,
+  signer: () => session.unit || '운용 지휘관',
+  onExport: (pkg) => {
+    const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `aar-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    hud.toast('AAR 반출', 'ok', `구간 ${pkg.clips.length} · 학습 가능 ${pkg.coverage.trainable}`);
+  },
+  onToast: (m, k, s) => hud.toast(m, k, s),
+});
 conditionsPanel = new ConditionsPanel({
   available: !!terrain,
   get: () => terrain ? { ...terrain.weather, conditionEvent: terrain.conditionEvent } : {},
@@ -1573,13 +1598,14 @@ const wristMenu = new WristMenu({
   },
 });
 
-for (const p of [capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu]) {
+for (const p of [capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, aarPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu]) {
   spatial.add(p);
 }
 SLOT.card = { angle: 0.74, dist: 1.3, dy: 0.02 };
 SLOT.quests = { angle: -0.74, dist: 1.3, dy: 0.02 };
 SLOT.coverage = { angle: 0.38, dist: 1.34, dy: 0.06 };
 SLOT.incidents = { angle: -0.38, dist: 1.36, dy: 0.06 };
+SLOT.aar = { angle: -0.38, dist: 1.36, dy: 0.06 };
 // The windows are painted at a fraction of their design resolution in a
 // headset (`panelPx` in the profile): the profile's own listener runs first,
 // so `active` is already the headset's by the time this reads it.
@@ -3741,7 +3767,7 @@ window.AAF = {
     setTest(fn) { walkTest = fn; },
     get bounds() { return walkBounds; },
   },
-  panels: { capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu },
+  panels: { capturePanel, annotatePanel, datasetPanel, coveragePanel, incidentPanel, aarPanel, cameraPanel, settingsPanel, conditionsPanel, cardPanel, questPanel, keyboard, wristMenu },
   // The packaging layer: cards, the bounty board, the session's identity.
   quests, session, cards: { session: () => buildSessionCard(cardContext()), episode: (ep) => buildEpisodeCard(ep, cardContext()) },
 };

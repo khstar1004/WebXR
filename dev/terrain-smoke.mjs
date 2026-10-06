@@ -1148,6 +1148,44 @@ check('the tour is walkable in one visit', total < 700, `${total.toFixed(0)} m`)
   check('the patrol robot 8 m ahead of the camera is observed, dead ahead, with a detector score', !!qo && Math.abs(qo.rangeM - 8) < 0.5 && Math.abs(qo.bearingDeg) < 3 && qo.quality > 0 && qo.className === 'ROBOT' && !hidden.length, qo ? `${qo.rangeM.toFixed(1)} m, ${qo.bearingDeg.toFixed(1)} deg, q ${qo.quality.toFixed(2)}` : 'unseen');
 }
 
+/* ---- after-action review: the twin's clips, gates and sign-off ---------- */
+{
+  const A = await import('../src/data/AarReview.js');
+  const frames = [];
+  for (let i = 0; i < 600; i++) {
+    const ts = i / 10;
+    frames.push({ t: 'f', ts, head: [480 + (i < 300 ? i * 0.1 : 30), 9, 10, 0, 0, 0, 1], m: [0, 0, 0, 0, 90, 2, 12, 6, 0, -1, i >= 100 && i < 200 ? 60 : 90, 90, 90, 90, 90], lz: [500, 0, 2, -1, 0], en: [0, i >= 400 ? 200 : 900, 300, 0] });
+  }
+  const events = [{ t: 'e', ts: 35, e: 'safety', d: { edge: 'RAISED', code: 'KEEPOUT_BREACH', ko: '접근금지구역 진입', detail: '실사격 통제선 · 경계 3 m 침범' } }];
+  const ep = { id: 'ep1', task: 'f01_patrol', duration: 59.9, frames, events };
+  const props = A.proposeClips([ep]);
+  const kinds = (k) => props.filter((p) => p.key.includes(`:${k}:`));
+  check('the recording proposes its own clips: a safety raise, a low pack, the detector’s link span', kinds('safety').length === 1 && kinds('power').length === 1 && kinds('event').some((p) => p.eventCode === 'COM_LINK_DEGRADED'), props.map((p) => p.key.split(':')[1]).join(' '));
+  check('a derived link run the detector already covers is suppressed by its seed', kinds('link').length === 0);
+  // Without RTK, localization drift spans the whole run; it must not swallow the rest.
+  const drifting = { ...ep, id: 'ep2', frames: frames.map((f) => ({ ...f, lz: [200, 0, 2, 0, 0] })) };
+  const dp = A.proposeClips([drifting]);
+  check('a run-long drift span does not suppress a safety raise or a low pack on other channels', dp.some((p) => p.eventCode === 'RDY_LOCALIZATION_DRIFT') && dp.some((p) => p.key.includes(':safety:')) && dp.some((p) => p.key.includes(':power:')), dp.map((p) => p.eventCode || p.key.split(':')[1]).join(' '));
+  check('proposals carry a suggested cause, never a verdict or an instruction', props.every((p) => p.outcome === undefined && p.instruction === undefined && p.cause));
+  let r = A.createReview({ id: 'AAR-T', siteId: 'yangpyeong', at: 0 });
+  for (const p of props) r = A.acceptProposal(r, p, 'MISSION_PATROL', 1);
+  check('accepted proposals stop scoring what they cover', A.proposeClips([ep], r.clips).every((p) => p.score === 0));
+  const cov0 = A.reviewCoverage(r, [ep]);
+  let gates = A.reviewGates(r, cov0);
+  check('unjudged, uninstructed clips fail the gates and cannot be signed', !gates.find((g) => g.id === 'LABELED').pass && !gates.find((g) => g.id === 'INSTRUCTED').pass && !A.canSignOff(gates) && A.signReview(r, 'X', '', 2, gates).signOff === null);
+  const safety = r.clips.find((c) => c.key.includes(':safety:'));
+  r = A.judgeClip(r, safety.id, 'FAILURE', 'NONE', 3);
+  check('a failure with no cause is not trainable', !A.isTrainable(r.clips.find((c) => c.id === safety.id)));
+  for (const c of r.clips) r = A.updateClip(A.judgeClip(r, c.id, c.key.includes(':safety:') ? 'FAILURE' : 'SUCCESS', c.key.includes(':safety:') ? 'OPERATOR' : 'NONE', 4), c.id, { instruction: '순찰로를 따라 검문소까지 이동하라' }, 4);
+  r = { ...r, intent: '순찰 경로 확인', narrative: '통제선을 한 번 침범', sustain: ['링크 저하 구간 우회'], improve: ['통제선 경계 확인'] };
+  const cov = A.reviewCoverage(r, [ep]);
+  gates = A.reviewGates(r, cov);
+  check('judged, explained, instructed, routed and covered: every gate but the signature passes', gates.filter((g) => g.id !== 'SIGNED').every((g) => g.pass) && cov.trainable === r.clips.length && cov.eventPercent === 100, gates.filter((g) => !g.pass).map((g) => g.id).join(','));
+  r = A.signReview(r, '중대장', '', 5, gates);
+  const pkg = A.buildAarPackage(r, [ep]);
+  check('signed, the package is trainable and carries the narrative and every clip', pkg.trainable && pkg.review.sign_off.by === '중대장' && pkg.clips.every((c) => c.trainable) && pkg.tally.outcomes.FAILURE === 1);
+}
+
 /* ---- detections: the twin's projection, against a known camera --------- */
 {
   const THREE = await import('three');

@@ -340,6 +340,24 @@ export async function run() {
   check('the card carries the mission routes from the motor pool', Object.values(shell?.card?.context.terrain.mission_routes?.routes || {}).filter(Boolean).length === 4, JSON.stringify(shell?.card?.context.terrain.mission_routes?.routes?.UGV ? { ...shell.card.context.terrain.mission_routes.routes.UGV, stops: undefined } : null));
   const pcFrames = haul?.frames.filter((f) => Array.isArray(f.tk) && Array.isArray(f.ps) && f.ps.length === 4 && f.tk.every((t) => t.length === 5)) || [];
   check("every frame carries the robot's tracks and its camera streams' state", haul && pcFrames.length === haul.frames.length, `${pcFrames.length}/${haul?.frames.length} · ps ${JSON.stringify(haul?.frames.at(-1)?.ps)}`);
+  // 임무 후검토 over the session: the panel proposes, a person accepts and judges.
+  {
+    const P = A.panels.aarPanel;
+    P.open?.();
+    P.tab = 'proposals';
+    P.render?.();
+    const props = P._props || [];
+    const first = props[0];
+    if (first) P.onSelect(`accept:${first.key}`);
+    const clip = A.panels.aarPanel.store.review.clips.find((c) => c.key === first?.key);
+    if (clip) {
+      P.onSelect(`outcome:${clip.id}`);
+      P.onSelect(`useTask:${clip.id}`);
+    }
+    const after = A.panels.aarPanel.store.review.clips.find((c) => c.key === first?.key);
+    check('the AAR panel proposes clips from the recording, and one is accepted and judged', props.length > 0 && !!after && after.outcome === 'SUCCESS' && !!after.action, `${props.length} proposals · ${after?.title} · ${after?.action}`);
+    P.close?.();
+  }
   const tev = haul?.card?.context.twin_events;
   check("the card files the run's events under the console's taxonomy", !!tev && tev.taxonomy_version === '1.0.0' && Array.isArray(tev.spans) && tev.spans.every((s) => s.code && s.capture.length === 2), JSON.stringify(tev?.by_code));
   check('the card carries the twin analysis', !!shell?.card?.context.terrain.analysis?.link && !!shell.card.context.terrain.analysis.place && !!shell.card.context.terrain.analysis.gnss?.fix, shell?.card?.context.terrain.analysis?.gnss?.fix);
