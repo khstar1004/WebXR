@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>판교 데이터 수집 FAB</title>
+<link rel="stylesheet" href="/src/styles.css" />
+
+<!-- A headset has no dev tools. If the module graph throws on its way up, the
+     boot card simply freezes on its initial text and every failure looks
+     identical to a slow download -- which is exactly how one Quest-only stall
+     got mistaken for a hang. Trap errors before the module loads and print
+     them where the operator is already looking. -->
+<script>
+(function () {
+  var shown = false;
+  function report(what, detail) {
+    if (shown) return;
+    shown = true;
+    var el = document.getElementById('vr-status');
+    if (el) el.textContent = what + ': ' + String(detail).slice(0, 120);
+  }
+  addEventListener('error', function (e) {
+    // Resource errors (a 404 on a chunk) do not bubble as messages.
+    if (e.target && e.target !== window && e.target.src) report('로드 실패', e.target.src);
+    else report('오류', (e.error && e.error.message) || e.message);
+  }, true);
+  addEventListener('unhandledrejection', function (e) {
+    report('비동기 오류', (e.reason && e.reason.message) || e.reason);
+  });
+  // Nothing replaced the placeholder after a generous wait: say so rather than
+  // leaving a line that claims a check is still running when it is not.
+  setTimeout(function () {
+    var el = document.getElementById('vr-status');
+    if (el && /확인 중/.test(el.textContent)) {
+      el.textContent = '부팅이 진행되지 않음 — 모듈 로딩 지연 또는 실패';
+    }
+  }, 25000);
+})();
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<!-- ==================== BOOT / LOBBY ==================== -->
+<div id="boot" class="overlay">
+  <div class="boot-card">
+    <div class="boot-tag">
+      <img class="boot-tag-logo" src="/brand/army-tiger-symbol-light.png" alt="" aria-hidden="true">
+      <span id="boot-tag-text">ARMY&nbsp;PHYSICAL&nbsp;AI&nbsp;ACTION&nbsp;FAB</span>
+      <span class="boot-plate" id="boot-plate">AR-07 · SITE SELECT</span>
+    </div>
+
+    <!-- ==== map select: the first thing, before any asset is fetched ==== -->
+    <div class="boot-maps" id="boot-maps">
+      <h1>수집 맵 선택<br><span>SELECT SITE</span></h1>
+      <p class="boot-sub">어디에서 데이터를 모을지 고르십시오. 맵마다 과업 8종, 분류 체계, 데이터셋 카드의 맥락이 다릅니다.</p>
+      <div class="bm-grid">
+        <button class="map-card" type="button" data-site="pangyo">
+          <i class="mc-art mc-pangyo" aria-hidden="true"></i>
+          <span class="mc-kicker">INDOOR · PANGYO 1F</span>
+          <b>판교 데이터 수집 FAB</b>
+          <small>캡처 오피스 8개 베이 · 벤치 조작 중심 · 광학 MoCap 룸에 해당</small>
+          <span class="mc-tags"><em>M001</em><em>M002</em><em>M003</em><em>정비·통신·검수</em></span>
+        </button>
+        <button class="map-card" type="button" data-site="yangpyeong">
+          <i class="mc-art mc-yp" aria-hidden="true"></i>
+          <span class="mc-kicker">FIELD · DIGITAL TWIN 193 m</span>
+          <b>양평 훈련장 야전 수집소</b>
+          <small>측량 지형 위 8개 스테이션 · 기동·고하중·전신 · 기상 반영 · 야전 IMU 수집에 해당</small>
+          <span class="mc-weather" id="mc-weather">오늘 기상 · —</span>
+          <span class="mc-tags"><em>L001–L003</em><em>M001–M003</em><em>W001–W002</em><em>퀘스트 공고</em></span>
+        </button>
+      </div>
+      <div class="bm-foot">
+        <span>주소에 <code>?site=pangyo</code> 또는 <code>?site=yangpyeong</code>을 붙이면 이 화면을 건너뜁니다</span>
+        <a href="?site=none">절차적 격납고 (에셋 없음)</a>
+      </div>
+    </div>
+
+    <div id="boot-main">
+    <h1 id="boot-h1">판교 데이터 수집<br><span>FAB</span></h1>
+    <p class="boot-sub" id="boot-sub">판교 오피스 캡처 공간에 세운 로봇 학습 데이터 팹 · 8개 임무 베이<br>당신의 손동작이 로봇 학습 데이터가 됩니다</p>
+    <div class="boot-site">
+      <span class="bs-k">FACILITY</span><span id="bs-facility">판교 데이터 수집 FAB</span>
+      <span class="bs-k">SITE</span><span id="bs-site">경기 성남시 판교 · 캡처 오피스 1F</span>
+      <span class="bs-k">LINE</span><span id="bs-line">BAY 01 – 08 · 70 m 동선</span>
+      <span class="bs-k">MAP</span><span id="bs-map"><button type="button" id="boot-remap" class="bs-btn">다른 맵 선택</button></span>
+    </div>
+
+    <div class="boot-brief" id="boot-brief">
+      <div class="bb-row"><b>임무</b><span>팹 8개 베이에서 지정된 작업을 수행한다.</span></div>
+      <div class="bb-row"><b>기록</b><span>머리·양손 25관절·물체 자세를 30 Hz로 채집한다.</span></div>
+      <div class="bb-row"><b>판독</b><span>수행 직후 행동 구간에 라벨을 부여하고 판정한다.</span></div>
+    </div>
+
+    <div class="boot-modes">
+      <button id="btn-desktop" class="mode-btn primary">
+        <svg class="mb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span class="mb-body"><b>데스크톱으로 체험</b>
+        <small>마우스 + 키보드 · 헤드셋 불필요</small></span>
+      </button>
+      <button id="btn-vr" class="mode-btn" disabled>
+        <svg class="mb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a2 2 0 0 1 2-2h2.5a2 2 0 0 1 1.9 1.4l.4 1.2a1.4 1.4 0 0 0 2.4 0l.4-1.2A2 2 0 0 1 15.5 10H18a2 2 0 0 1 2 2v3a3 3 0 0 1-3 3h-.5a2 2 0 0 1-1.9-1.35l-.2-.6a1 1 0 0 0-1.9 0l-.2.6A2 2 0 0 1 10.5 18H10a3 3 0 0 1-3-3z"/></svg>
+        <span class="mb-body"><b>VR로 입장</b>
+        <small id="vr-status">WebXR 확인 중…</small></span>
+      </button>
+      <button id="btn-spectate" class="mode-btn wide">
+        <svg class="mb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span class="mb-body"><b>VR 관전 (모니터)</b>
+        <small id="spectate-status">헤드셋 사용자의 시점을 이 화면에서 · 손 없음</small></span>
+      </button>
+    </div>
+
+    <!-- pairing: one side makes a session, the other types its code -->
+    <div class="boot-pair" id="boot-pair">
+      <div class="bp-make">
+        <button id="boot-make" type="button">접속 링크 만들기</button>
+        <span id="boot-make-text">이 PC에 세션을 열고 5자리 인증코드를 받습니다</span>
+      </div>
+      <form class="bp-enter" id="boot-enter">
+        <input id="boot-code" type="text" aria-label="인증코드 5자리" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="인증코드 5자리" autocomplete="off" spellcheck="false">
+        <button id="boot-code-go" type="submit">접속</button>
+        <span id="boot-code-text">받은 코드를 넣으면 같은 세션에 들어갑니다</span>
+        <!-- headset only: laser targets instead of the system keyboard -->
+        <div class="bp-pad" id="boot-pad" aria-label="인증코드 키패드">
+          <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+          <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+          <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+          <button type="button" data-k="del">⌫</button><button type="button" data-k="0">0</button><button type="button" data-k="clr">지움</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="boot-party" id="boot-party">
+      <span id="boot-party-text">협업 세션 연결 중…</span>
+      <span class="bp-tools">
+        <input id="boot-room" type="text" aria-label="방 이름" maxlength="24" placeholder="방 이름" autocomplete="off" spellcheck="false">
+        <button id="boot-join" type="button">입장</button>
+        <button id="boot-copy" type="button">초대 링크</button>
+        <button id="boot-copy-watch" type="button" title="두 번째 모니터용 · 열자마자 관전으로 들어갑니다">모니터 링크</button>
+        <label><input id="boot-voice" type="checkbox"> <span id="boot-voice-label">음성</span></label>
+      </span>
+    </div>
+
+    <div class="boot-keys">
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 이동</span>
+      <span><kbd>마우스</kbd> 시선</span>
+      <span><kbd>좌클릭</kbd> 잡기 / 놓기</span>
+      <span><kbd>휠</kbd> 밀기·당기기</span>
+      <span><kbd>R</kbd> 회전</span>
+      <span><kbd>E</kbd> 임무 시작</span>
+      <span><kbd>Tab</kbd> 임무 목록</span>
+      <span><kbd>C</kbd> 수집 콘솔</span>
+      <span><kbd>L</kbd> 액션 라벨링</span>
+      <span><kbd>B</kbd> 데이터셋</span>
+      <span><kbd>N</kbd> 카메라 스트림</span>
+      <span><kbd>O</kbd> 소요 공고 (퀘스트)</span>
+      <span><kbd>F</kbd> 데이터셋 카드</span>
+      <span><kbd>H</kbd> 창 모아보기</span>
+      <span><kbd>[</kbd><kbd>]</kbd> 시점 높이</span>
+      <span><kbd>Esc</kbd> 마우스 해제</span>
+    </div>
+
+    <div class="boot-handling">
+      <span>// 훈련 시뮬레이션 · UNCLASSIFIED //</span>
+      <span id="boot-handling-plate">PANGYO FAB · PG-FAB / AR-07 · LEROBOT 30 HZ</span>
+    </div>
+    </div><!-- /boot-main -->
+  </div>
+</div>
+
+<!-- ==================== IN-GAME HUD ==================== -->
+<div id="hud" class="hidden">
+  <div id="crosshair"><i></i></div>
+  <!-- the session code, kept on screen so the other device can read it off this one -->
+  <div id="session-code" class="hidden"><span>세션 코드</span><b>—</b></div>
+  <!-- the audience's caption while this screen watches a headset -->
+  <div id="lower-third" class="hidden" role="status" aria-live="off">
+    <div class="lt-sig">LIVE</div>
+    <div class="lt-body">
+      <div class="lt-main"><b class="lt-name">—</b><span class="lt-mode"></span><i class="lt-mic hidden">MIC</i><span class="lt-task"></span></div>
+      <div class="lt-step"><span class="lt-idx"></span><span class="lt-label"></span></div>
+    </div>
+    <div class="lt-time"></div>
+  </div>
+  <!-- frame around the headset's-eye inset the renderer draws in 3rd person -->
+  <div id="pov-inset" class="hidden"><span>헤드셋 시점</span></div>
+  <!-- the monitor's keys, for whoever is minding it -->
+  <div id="help-overlay" class="hidden">
+    <b>관전 모니터 키</b>
+    <dl>
+      <dt>V</dt><dd>1인칭 (헤드셋 시점) ↔ 3인칭 (어깨 너머)</dd>
+      <dt>I</dt><dd>3인칭일 때 헤드셋 시점 인셋 켜기/끄기</dd>
+      <dt>P</dt><dd>관전 대상 전환 (여러 헤드셋)</dd>
+      <dt>1–8</dt><dd>헤드셋이 없을 때 그 번호 베이로 이동</dd>
+      <dt>R</dt><dd>화면 녹화 시작/정지 (WebM 저장)</dd>
+      <dt>F</dt><dd>전체화면</dd>
+      <dt>T</dt><dd>내 마이크 켜기 / 음소거</dd>
+      <dt>M</dt><dd>효과음 음소거</dd>
+      <dt>Tab</dt><dd>임무 목록</dd>
+      <dt>E</dt><dd>결과 카드 닫기</dd>
+      <dt>?</dt><dd>이 도움말</dd>
+    </dl>
+    <small>헤드셋이 방에 들어오면 자동으로 그 시점을 따라갑니다 · 20초 이상 조용하면 베이를 순회합니다</small>
+  </div>
+  <!-- bottom-left: facility plate, so a screenshot says where it was taken -->
+  <div id="site-tag"><i></i><b id="site-tag-name">판교 데이터 수집 FAB</b><span id="site-tag-en">PANGYO DATA COLLECTION FAB · PG-FAB</span><em id="site-tag-field" class="hidden"></em></div>
+
+  <!-- top-left: current task -->
+  <div id="task-panel" class="panel hidden" role="region" aria-label="현재 임무">
+    <div class="tp-head">
+      <span class="tp-id">TASK</span>
+      <span class="tp-title">—</span>
+      <span class="tp-timer">00.0s</span>
+    </div>
+    <ol class="tp-steps"></ol>
+    <div class="tp-foot"><span class="tp-hint"></span></div>
+  </div>
+
+  <!-- top-right: live data factory readout -->
+  <section id="data-panel" class="panel" aria-label="수집 로거">
+    <header class="p-head">
+      <span class="p-rail"></span>
+      <h2>수집 로거</h2>
+      <span id="dp-rec" class="rec-pill">대기</span>
+    </header>
+    <div class="dp-stats">
+      <div class="stat"><b id="dp-frames">0</b><span>FRAMES</span></div>
+      <div class="stat"><b id="dp-events">0</b><span>EVENTS</span></div>
+      <div class="stat"><b id="dp-objects">0</b><span>TRACKED</span></div>
+    </div>
+    <div class="dp-meter"><i id="dp-bar"></i></div>
+    <ol class="dp-events" id="dp-log"></ol>
+  </section>
+
+  <!-- bottom-center: contextual prompt -->
+  <div id="prompt" class="hidden" role="toolbar" aria-label="조작 안내"></div>
+  <!-- headset only: the way back in after the XR session ended (visor off, Exit) -->
+  <button id="xr-return" class="hidden" type="button"><b>VR로 다시 입장</b><small>바이저를 쓴 채로 여기를 누르세요 · 세션은 그대로입니다</small></button>
+
+  <!-- center: toast -->
+  <div id="toast-wrap" role="status" aria-live="polite"></div>
+
+  <!-- mission list (Tab) -->
+  <div id="mission-list" class="hidden">
+    <h2>임무 목록 <small id="ml-board">PANGYO FAB · MISSION BOARD</small></h2>
+    <div class="ml-quests hidden" id="ml-quests"></div>
+    <div class="ml-grid"></div>
+    <div class="ml-peers hidden" id="ml-peers"></div>
+    <div class="ml-foot">
+      <button id="btn-export">데이터셋 내보내기 (JSONL)</button>
+      <button id="btn-reset-all">전체 초기화</button>
+      <span class="ml-tip"><kbd>Tab</kbd> 닫기 · 카드를 클릭하면 해당 스테이션으로 이동</span>
+    </div>
+  </div>
+
+  <!-- task complete card -->
+  <div id="result" class="hidden" role="dialog" aria-modal="true" aria-label="임무 결과">
+    <div class="rs-card">
+      <div class="rs-rank">A</div>
+      <h3>임무 완료</h3>
+      <div class="rs-name">—</div>
+      <div class="rs-stats"></div>
+      <div class="rs-prim"></div>
+      <div class="rs-actions">
+        <button id="rs-retry">다시 (R)</button>
+        <button id="rs-close">닫기 (E)</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/src/main.js"></script>
+<script type="module">
+    const until = (f) => new Promise((r) => { const i = setInterval(() => { if (f()) { clearInterval(i); r(); } }, 100); });
+    await until(() => window.AAF);
+    try {
+      const t = await import("/dev/panel-view-smoke.js");
+      await t.run();
+    } catch (e) {
+      // one line: the console log is read back line by line
+      console.error('[smoke] FAIL threw ' + String(e && e.stack || e).split('\n').slice(0, 3).join(' | '));
+      console.log('[smoke] done: 0/1 passed');
+    }
+  </script></body>
+</html>
